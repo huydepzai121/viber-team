@@ -1,0 +1,256 @@
+/// The coding agents there are, and the Agent Client Protocol most of them speak: JSON-RPC, one
+/// message a line, over the agent's standard input and output. `Talk` holds one turn of it. It is
+/// given the lines that came and says what they mean; it starts no process.
+namespace viber
+
+/// A coding agent the app can run.
+pub struct Kind {
+    pub id: str
+    pub name: str
+    pub program: str
+    pub args: str
+    /// Arguments added when agents may do everything without asking.
+    pub free: str
+    /// What gives it settings and a sign-in of its own: a variable's name, an option, or nothing.
+    pub home: str
+}
+
+pub fn kinds() -> Vec<Kind> { [
+    Kind { id: "claude", name: "Claude Code", program: "claude", args: "", free: "", home: "CLAUDE_CONFIG_DIR" }
+    Kind { id: "codex", name: "Codex", program: "codex", args: "", free: "", home: "CODEX_HOME" }
+    Kind { id: "omp", name: "omp", program: "omp", args: "acp", free: "", home: "--profile" }
+    Kind { id: "antigravity", name: "Antigravity", program: "agy", args: "acp", free: "--dangerously-skip-permissions", home: "--gemini-dir" }
+    Kind { id: "gemini", name: "Gemini CLI", program: "gemini", args: "--acp", free: "", home: "" }
+    Kind { id: "copilot", name: "GitHub Copilot", program: "copilot", args: "--acp", free: "", home: "" }
+    Kind { id: "cursor", name: "Cursor", program: "cursor-agent", args: "acp", free: "", home: "" }
+    Kind { id: "opencode", name: "OpenCode", program: "opencode", args: "acp", free: "", home: "" }
+    Kind { id: "qwen", name: "Qwen Code", program: "qwen", args: "--acp", free: "", home: "" }
+    Kind { id: "kimi", name: "Kimi", program: "kimi", args: "acp", free: "", home: "" }
+    Kind { id: "grok", name: "Grok", program: "grok", args: "agent stdio", free: "", home: "" }
+    Kind { id: "goose", name: "goose", program: "goose", args: "acp", free: "", home: "" }
+    Kind { id: "kilo", name: "Kilo", program: "kilo", args: "acp", free: "", home: "" }
+    Kind { id: "kiro", name: "Kiro", program: "kiro-cli", args: "acp", free: "", home: "" }
+    Kind { id: "droid", name: "Factory Droid", program: "droid", args: "exec --output-format acp-daemon", free: "", home: "" }
+    Kind { id: "auggie", name: "Auggie", program: "auggie", args: "--acp", free: "", home: "" }
+    Kind { id: "qoder", name: "Qoder", program: "qodercli", args: "--acp", free: "", home: "" }
+    Kind { id: "vibe", name: "Mistral Vibe", program: "vibe-acp", args: "", free: "", home: "" }
+    Kind { id: "devin", name: "Devin", program: "devin", args: "acp", free: "", home: "" }
+    Kind { id: "acp", name: "Another ACP agent", program: "", args: "", free: "", home: "" }
+] }
+
+/// The kind called `id`, or Claude Code when there is none.
+pub fn kind_of(id: str) -> Kind {
+    let all = kinds()
+    for k in all { if k.id == id { return k.clone() } }
+    all[0].clone()
+}
+
+pub fn Kind.is_acp(k: Kind) -> bool { k.id != "claude" && k.id != "codex" }
+
+@derive(Copy, Eq)
+priv enum Step { Hello, Opening, Loading, Setting, Asked, Over }
+
+/// One turn with an agent that speaks the protocol.
+pub struct Talk {
+    pub folder: str = ""
+    /// The conversation to go on with, if any.
+    pub session: str = ""
+    /// What to say in that conversation, and what to say when it has to be a new one.
+    pub prompt: str = ""
+    pub first: str = ""
+    pub model: str = ""
+    pub effort: str = ""
+    /// Whether it may do everything without asking.
+    pub free: bool = false
+    /// Lines to write to the agent.
+    pub out: str = ""
+    priv step: Step = .Hello
+    priv id: i64 = 0
+    /// How many settings are still unanswered.
+    priv left: i64 = 0
+    priv fresh: bool = false
+    priv said: str = ""
+}
+
+/// What a line meant.
+pub enum Told {
+    Session(str)
+    /// Words said on the way, before a tool was used.
+    Said(str)
+    Tool { name: str, what: str }
+    Tokens { into: i64, out: i64 }
+    Done { reply: str }
+    Broke { why: str }
+}
+
+fn quoted(s: str) -> str { std.json.encode<str>(s) }
+
+fn Talk.send(mut c: Talk, method: str, params: str) -> i64 {
+    c.id += 1
+    c.out.push("{\"jsonrpc\":\"2.0\",\"id\":${c.id},\"method\":${quoted(method)},\"params\":$params}\n")
+    c.id
+}
+
+pub fn Talk.begin(mut c: Talk) {
+    let _ = c.send("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"viber-team\",\"title\":\"viber-team\",\"version\":\"0.1.0\"}}")
+}
+
+fn Talk.open(mut c: Talk) {
+    c.fresh = true
+    c.step = .Opening
+    let _ = c.send("session/new", "{\"cwd\":${quoted(c.folder)},\"mcpServers\":[]}")
+}
+
+fn Talk.ask(mut c: Talk) {
+    c.step = .Asked
+    c.said = ""
+    let text = if c.fresh { c.first.clone() } else { c.prompt.clone() }
+    let _ = c.send("session/prompt", "{\"sessionId\":${quoted(c.session)},\"prompt\":[{\"type\":\"text\",\"text\":${quoted(text)}}]}")
+}
+
+/// Reads one line of the agent's output.
+pub fn Talk.line(mut c: Talk, line: str) -> Vec<Told> {
+    let out: Vec<Told> = []
+    let .Ok(x) = try std.json.Value.parse(line) else { return out }
+    let method = word(x, "method")
+    if method != "" {
+        if x.get_view("id") is .Some(id) { c.asked(method, std.json.encode<std.json.Value>(id.to_owned()), x); return out }
+        if method == "session/update" && c.step == .Asked { c.update(x, mut out) }
+        return out
+    }
+    let .Some(id) = x.get_view("id") else { return out }
+    if id.is_null() { return out }
+    let n = id.as_i64() ?? -1
+    let trouble = match x.get_view("error") { .Some(e) => { let m = word(e, "message"); let more = word_at(e, "data", "message"); if more == "" { if m == "" { "It answered with an error." } else { m } } else { "$m: $more" } }, .None => "" }
+    match c.step {
+        .Hello => {
+            if trouble != "" { c.step = .Over; out.push(.Broke { why: trouble }); return out }
+            let loads = false
+            if at_path(x, ["result", "agentCapabilities", "loadSession"]) is .Some(b) { loads = b.as_bool() ?? false }
+            if c.session != "" && loads {
+                c.step = .Loading
+                let _ = c.send("session/load", "{\"sessionId\":${quoted(c.session)},\"cwd\":${quoted(c.folder)},\"mcpServers\":[]}")
+            } else { c.open() }
+        }
+        .Loading => if trouble != "" { c.open() } else { c.opened(x) }
+        .Opening => {
+            c.session = word_at(x, "result", "sessionId")
+            if trouble != "" || c.session == "" {
+                c.step = .Over
+                out.push(.Broke { why: if trouble == "" { "It opened no session." } else { "$trouble. If it asks for a sign-in, run it once in a terminal and sign in there." } })
+                return out
+            }
+            out.push(.Session(c.session.clone()))
+            c.opened(x)
+        }
+        .Setting => { c.left -= 1; if c.left <= 0 { c.ask() } }
+        .Asked => {
+            if n != c.id { return out }
+            c.step = .Over
+            if trouble != "" { out.push(.Broke { why: trouble }); return out }
+            if at_path(x, ["result", "usage"]) is .Some(u) {
+                let (a, b) = (0i64, 0i64)
+                for key in ["inputTokens", "cachedReadTokens", "cachedWriteTokens"] { if u.get_view(key) is .Some(y) { a += y.as_i64() ?? 0 } }
+                if u.get_view("outputTokens") is .Some(y) { b = y.as_i64() ?? 0 }
+                out.push(.Tokens { into: a, out: b })
+            }
+            match word_at(x, "result", "stopReason") {
+                "end_turn" | "" => out.push(.Done { reply: std.mem.take(mut c.said) })
+                "refusal" => out.push(.Broke { why: "The model refused to go on." })
+                "cancelled" => out.push(.Broke { why: "The turn was cancelled." })
+                why => out.push(.Broke { why: "It stopped early: ${why.replace("_", " ")}." })
+            }
+        }
+        .Over => {}
+    }
+    out
+}
+
+/// A session is open: chooses its mode, model and effort where the agent has such a choice.
+fn Talk.opened(mut c: Talk, x: std.json.Value) {
+    c.step = .Setting
+    c.left = 0
+    let me = quoted(c.session)
+    if c.free && at_path(x, ["result", "modes", "availableModes"]) is .Some(modes) {
+        // Every agent has its own word for it.
+        let mode = ""
+        for k in 0..modes.len() {
+            if modes.at_view(k) is .Some(m) {
+                let id = word(m, "id")
+                let low = id.lower()
+                if low.contains("bypass") || low.contains("yolo") || low.contains("full-access") || low.contains("fullaccess") || low == "allow-all" { mode = id }
+            }
+        }
+        if mode != "" { let _ = c.send("session/set_mode", "{\"sessionId\":$me,\"modeId\":${quoted(mode)}}"); c.left += 1 }
+    }
+    if at_path(x, ["result", "configOptions"]) is .Some(list) {
+        for k in 0..list.len() {
+            let .Some(o) = list.at_view(k) else { continue }
+            let want = match word(o, "category") { "model" => c.model.clone(), "thought_level" => c.effort.clone(), _ => "" }
+            if want == "" { continue }
+            let value = option_like(o, want)
+            if value == "" || value == word(o, "currentValue") { continue }
+            let _ = c.send("session/set_config_option", "{\"sessionId\":$me,\"configId\":${quoted(word(o, "id"))},\"value\":${quoted(value)}}")
+            c.left += 1
+        }
+    }
+    if c.left == 0 { c.ask() }
+}
+
+/// The choice called `want`, or else the first one that has it in its name, also within groups.
+fn option_like(o: std.json.Value, want: str) -> str {
+    let low = want.lower()
+    let near = ""
+    let .Some(list) = o.get_view("options") else { return "" }
+    for k in 0..list.len() {
+        let .Some(x) = list.at_view(k) else { continue }
+        if !(x.get_view("options") is .None) { let v = option_like(x.to_owned(), want); if v != "" { return v }; continue }
+        let value = word(x, "value")
+        if value.lower() == low { return value }
+        if near == "" && (value.lower().contains(low) || word(x, "name").lower().contains(low)) { near = value }
+    }
+    near
+}
+
+fn Talk.update(mut c: Talk, x: std.json.Value, mut out: Vec<Told>) {
+    let .Some(u) = at_path(x, ["params", "update"]) else { return }
+    match word(u, "sessionUpdate") {
+        "agent_message_chunk" => if u.get_view("content") is .Some(p) && p.get_view("text") is .Some(t) { c.said.push(t.as_str() ?? "") }
+        "tool_call" => {
+            // What was said before a tool is a word on the way, and not the answer.
+            let said = std.mem.take(mut c.said)
+            if said.trim() != "" { out.push(.Said(said.trim())) }
+            let kind = word(u, "kind")
+            out.push(.Tool { name: if kind == "" { "tool" } else { kind }, what: word(u, "title").replace("\n", " ") })
+        }
+        _ => {}
+    }
+}
+
+/// The agent asks for something. It may ask for leave; the app has no files or terminal to lend.
+fn Talk.asked(mut c: Talk, method: str, id: str, x: std.json.Value) {
+    if method != "session/request_permission" {
+        c.out.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Not supported\"}}\n")
+        return
+    }
+    let kind = match at_path(x, ["params", "toolCall"]) { .Some(t) => word(t, "kind"), .None => "" }
+    let yes = c.free || kind == "read" || kind == "edit" || kind == "search" || kind == "think" || kind == "move" || kind == "fetch"
+    let pick = ""
+    if at_path(x, ["params", "options"]) is .Some(list) {
+        // Once rather than always, so that what the user chooses later counts.
+        for want in if yes { ["allow_once", "allow_always"] } else { ["reject_once", "reject_always"] } {
+            for k in 0..list.len() { if pick == "" && list.at_view(k) is .Some(o) && word(o, "kind") == want { pick = word(o, "optionId") } }
+        }
+    }
+    let how = if pick == "" { "{\"outcome\":\"cancelled\"}" } else { "{\"outcome\":\"selected\",\"optionId\":${quoted(pick)}}" }
+    c.out.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":$how}}\n")
+}
+
+/// What is at the end of these keys.
+fn at_path(x: std.json.Value, keys: Vec<str>) -> Option<std.json.Value> {
+    let now = x.clone()
+    for k in keys { let .Some(y) = now.get_view(k) else { return .None }; now = y.to_owned() }
+    .Some(now)
+}
+
+fn word_at(x: std.json.Value, a: str, b: str) -> str { match x.get_view(a) { .Some(y) => word(y, b), .None => "" } }

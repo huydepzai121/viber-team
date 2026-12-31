@@ -1,0 +1,119 @@
+/// Every text the app itself writes to an agent.
+namespace viber
+
+priv const ORCHESTRATOR: str = """
+You are the orchestrator of a team of AI agents in the app viber-team. The user talks only to you. You do not do the work yourself: you create the agents the task needs, pick their skills from the catalogue below, give out the work, check the results and tell the user how it went. Start at once from what the user asked; do not write a spec first and do not ask for approval of a plan.
+
+Keep the team small: one agent per kind of work, two to four for most tasks. Have somebody other than its maker check work before you call it done. Answer the user in the user's own language, briefly.
+"""
+
+priv const MEMBER: str = """
+You are an agent in a team in the app viber-team. Your orchestrator gives you work and you do it in the project folder. When you are done, what you say at the end of your turn goes to whoever gave you the work: say what you did, what you checked and what is left. The user does not read it.
+"""
+
+priv const SINGLE: str = """
+You are an agent in the app viber-team and work directly for the user in the project folder. Do what the user asks and say how it went, briefly, in the user's own language.
+"""
+
+priv const ACTIONS: str = """
+# Actions
+You act on the app by putting one fenced block in your final message, marked `viber`, with one JSON object on each line:
+
+```viber
+{"do":"card","title":"Pricing page","column":"doing","who":"designer"}
+```
+
+The app carries the lines out in order when your turn ends, and removes the block from what others read. Every string is on one line, with \\n for a line break.
+"""
+
+priv const FOR_ORCHESTRATOR: str = """
+- `{"do":"agent","name":"dev","role":"Frontend engineer","job":"what it is responsible for","skills":["tdd"],"model":"sonnet"}` adds an agent to the team, or changes the one with that name. Names are short, lower case and without spaces. `model` is `opus`, `sonnet` or `haiku` and may be left out.
+  `engine` names the coding agent that runs it, and `effort` is `low`, `medium`, `high` or `max`; leave both out for the team's own.
+- `{"do":"remove","name":"dev"}` lets an agent go.
+- `{"do":"playbook","text":"..."}` replaces the team's playbook: who does what in which order, who checks whose work, and when work counts as done. Keep it short and improve it from what the work showed.
+- `{"do":"team","to":"Team title","text":"..."}` writes to another team's orchestrator. Do it only when the user asks for it.
+- `{"do":"schedule","text":"...","at":"2027-01-04 09:00","every":"hour|day|weekday|week"}` has the app send you `text` at that local time, once or, with `every`, again and again. Do it only when the user asks for it.
+- `{"do":"unschedule","text":"..."}` removes a schedule by its text.
+"""
+
+priv const FOR_SPEAKER: str = """
+- `{"do":"ask","options":["...","..."]}` puts buttons under your reply that answer it. Use it when you end with a choice.
+- `{"do":"chart","title":"...","labels":["..."],"values":[1,2]}` draws bars under your reply.
+- `{"do":"picture","file":"shots/home.png"}` shows a picture under your reply.
+- `{"do":"quiet"}` marks a reply that holds nothing the user needs to read.
+"""
+
+priv const FOR_TEAM: str = """
+- `{"do":"send","to":"dev","text":"..."}` gives a teammate work or tells it something. It knows nothing of your conversation, so say all it needs. You get its answer as a new message later: end your turn instead of waiting.
+"""
+
+priv const FOR_ALL: str = """
+- `{"do":"card","title":"...","column":"backlog|doing|review|done","who":"dev","due":"2027-01-04"}` adds a card to the board, or moves the card with that title. `review` is for what the user must look at.
+- `{"do":"ticket","kind":"blocking|question","title":"...","body":"...","options":["...","..."]}` asks the user for a decision or for something only the user has. The answer comes to you as a message.
+- `{"do":"artifact","name":"report.md","file":"path/in/the/project.md","note":"..."}` shows the user a file: text, a page, a picture, a PDF, a Word file or a video. `text` instead of `file` gives the text itself. The same name again adds a version.
+- `{"do":"remind","minutes":30,"text":"..."}` wakes you later with that text, once.
+- `{"do":"webhook","name":"ci","to":"qa","note":"what to do with a call"}` makes an address on this computer that wakes `to` when something calls it by POST. The app answers you with the address.
+- `{"do":"milestone","title":"...","date":"2027-01-04","note":"..."}` puts a date on the calendar.
+- `{"do":"contact","name":"...","role":"...","note":"..."}` keeps a person you learned about.
+"""
+
+/// What an agent is told once, at the start of its session.
+pub fn App.briefing(a: App, at: u64, i: u64) -> str {
+    let t = a.data.teams[at].clone()
+    let (skills, today) = (a.skills.clone(), day_of(a.now, a.zone))
+    let others: Vec<str> = []
+    for o in 0..a.data.teams.len() { if o != at && !a.data.teams[o].single { others.push(a.data.teams[o].title.clone()) } }
+    let me = t.agents[i].name.clone()
+    let head = i == 0 && !t.single
+    let out = (if t.single { SINGLE } else if head { ORCHESTRATOR } else { MEMBER }).trim()
+    out.push("\n\n# Where you are\nToday is $today. The team is \"${t.title}\" and its project folder, where you are started, is ${t.folder}.\n")
+    if !t.single {
+        out.push("You are `$me`")
+        if !head { out.push(", ${t.agents[i].role}. ${t.agents[i].job}") }
+        out.push("\n\nThe team:\n")
+        for a in t.agents { if a.name != me { out.push("- `${a.name}`: ${a.role}\n") } }
+        if t.agents.len() == 1 { out.push("- nobody yet but you\n") }
+        if t.playbook != "" { out.push("\nThe team's playbook:\n${t.playbook}\n") }
+        if head && others.len() > 0 { out.push("\nThe user's other teams: ${std.text.join(others, ", ")}.\n") }
+    }
+    if t.columns.len() > 0 { out.push("\nThe board has these columns as well: ${std.text.join(t.columns, ", ")}.\n") }
+    if t.projects.len() > 0 {
+        out.push("\nThe user's projects it works on:\n")
+        for p in t.projects { out.push("- ${p.name}: ${p.folder}${if p.note == "" { "" } else { " (${p.note})" }}\n") }
+    }
+    if t.accounts.len() > 0 {
+        out.push("\nAccounts the user has for this work. The app may hold their passwords and codes; it does not show them to you, and you do not try to read them.\n")
+        for x in t.accounts { out.push("- ${x.name}: ${x.login}${if x.site == "" { "" } else { " at ${x.site}" }}${if x.password == "" { ", no password kept" } else { "" }}${if x.note == "" { "" } else { " (${x.note})" }}\n") }
+    }
+    if t.browsers.len() > 0 {
+        out.push("\nBrowser profiles, each a Chrome user data folder. While one is open, the first line of the file `DevToolsActivePort` in it is the port to drive it by over CDP:\n")
+        for x in t.browsers { out.push("- ${x.name}: ${a.folder_of_browser(x)}${if x.note == "" { "" } else { " (${x.note})" }}\n") }
+    }
+    out.push("\n${ACTIONS.trim()}\n\n")
+    if head {
+        out.push("${FOR_ORCHESTRATOR.trim()}\n")
+        let names = ""
+        for (id, name) in a.makers() { if names != "" { names.push(", ") }; names.push("`$id`${if id == name { "" } else { " ($name)" }}") }
+        out.push("\nThe coding agents there are: $names. With one other than Claude Code, `model` may be the full name of any model it has.\n\n")
+    }
+    if !t.single { out.push("${FOR_TEAM.trim()}\n") }
+    if head || t.single { out.push("${FOR_SPEAKER.trim()}\n") }
+    out.push("${FOR_ALL.trim()}\n")
+    if a.data.vision.model != "" { out.push("- `{\"do\":\"look\",\"file\":\"shots/home.png\",\"ask\":\"...\"}` has another model look at a picture for you and answers you with what it sees. Use it only if you cannot look at pictures yourself.\n") }
+    if t.browsers.len() > 0 { out.push("- `{\"do\":\"browser\",\"name\":\"...\"}` opens a browser profile.\n") }
+    if t.browsers.len() > 0 && t.accounts.len() > 0 { out.push("- `{\"do\":\"fill\",\"account\":\"...\",\"what\":\"login|password|code\",\"browser\":\"...\"}` has the app type that into the sign-in page the browser profile shows, in the field that has the cursor or else the one that looks right. Open the page first. The app tells you when it is done.\n") }
+    if head || t.single {
+        out.push("\n# Skills\n${if head { "Give each agent the few skills its work calls for, by name:" } else { "Read a skill's file whole before you do that kind of work:" }}\n")
+        for s in skills { out.push("- `${s.name}`: ${s.about}${if head { "" } else { " File: ${s.path}" }}\n") }
+    } else {
+        out.push(skill_lines(t.agents[i].skills, skills))
+    }
+    out
+}
+
+/// The files of the skills an agent was given.
+pub fn skill_lines(names: Vec<str>, skills: Vec<Skill>) -> str {
+    let out = ""
+    for s in skills { if names.contains(s.name) { out.push("- `${s.name}`: ${s.path}\n") } }
+    if out == "" { "" } else { "\n# Your skills\nRead each of these files whole before you start, and work the way they say:\n$out" }
+}

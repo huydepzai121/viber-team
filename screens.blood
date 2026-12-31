@@ -1,0 +1,709 @@
+/// The screens of a team.
+namespace viber
+
+pub fn screen(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    match s.u.screen {
+        .Canvas => canvas(mut v, l, s, t)
+        .Chat => chat(mut v, l, s, t)
+        .Activity => activity(mut v, l, s, t)
+        .Board => board(mut v, l, s, t)
+        .Artifacts => artifacts(mut v, l, s, t)
+        .Tickets => tickets(mut v, l, s, t)
+        .Meetings => meetings(mut v, l, s, t)
+        .Contacts => contacts(mut v, l, s, t)
+        .Calendar => calendar(mut v, l, s, t)
+        .Projects => projects(mut v, l, s, t)
+        .Accounts => accounts(mut v, l, s, t)
+        .Browsers => browsers(mut v, l, s, t)
+        .Messages => messages(mut v, l, s, t)
+        .Usage => usage(mut v, l, s, t)
+        .Webhooks => webhooks(mut v, l, s, t)
+        .Makers => makers(mut v, l, s)
+    }
+}
+
+/// Where agent `i` of `n` is, as a share of the stage: the first in the middle, the others around it.
+pub fn place(i: u64, n: u64) -> (f32, f32) {
+    if i == 0 { return (0.5, if n == 1 { 0.45 } else { 0.5 }) }
+    let around = (i - 1).to_f32() / (n - 1).to_f32() * 6.2831855
+    (0.5 + 0.33 * std.f32.sin(around), 0.48 - 0.33 * std.f32.cos(around))
+}
+
+fn canvas(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let size = ui.Size { w: std.num.max<f32>(v.vp().w - 660.0, 300.0), h: std.num.max<f32>(v.vp().h - 95.0, 300.0) }
+    let m = s.a.data.teams[t].clone()
+    let n = m.agents.len()
+    v.stack("stage", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.canvas("wires", size) { mut c, _ =>
+            // Dots, as dashes that are as short as they are thick.
+            let y = 11.0f32
+            while y < size.h {
+                c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(size.w, y), ui.canvas.StrokeStyle { width: 2.2, ink: l.grid, caps: ui.CAP_DASH, dash_period: 22.0, dash_duty: 0.1 })
+                y += 22.0
+            }
+            for i in 1..n {
+                let (x1, y1) = place(0, n)
+                let (x2, y2) = place(i, n)
+                wire(mut c, l, size, x1, y1, x2, y2, !m.paused && m.agents[i].status == "working")
+                // Teammates who talk past the orchestrator.
+                if m.member(m.agents[i].talk) is .Some(k) && k != 0 && k != i {
+                    let (x3, y3) = place(k, n)
+                    wire(mut c, l, size, x2, y2, x3, y3, !m.paused && m.agents[i].status == "working")
+                }
+            }
+        }
+        for i in 0..n {
+            let (x, y) = place(i, n)
+            let wide = if i == 0 { 230.0f32 } else { 212.0f32 }
+            let at = ui.Insets { left: std.num.max<f32>(x * size.w - wide / 2.0, 0.0), top: std.num.max<f32>(y * size.h - 42.0, 0.0), right: 0.0, bottom: 0.0 }
+            v.col_ix(i, ui.Box { w: .Hug, pad: at }) { mut v => node(mut v, l, s, m, i, wide) }
+        }
+        let low = ui.Insets { left: 0.0, top: size.h - 56.0, right: 0.0, bottom: 0.0 }
+        v.col("tools", ui.Box { align: .Center, pad: low }) { mut v =>
+            v.row("bar", ui.Box { w: .Hug, gap: 6.0, style: v.style(ui.Style { bg: .Some(l.surface), border_w: 1.0, border: .Some(l.border), radius: 10.0, pad: ui.Insets.xy(8.0, 5.0), shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: 0.1 }) }) { mut v =>
+                button(mut v, l, "f", if m.single { "Focus Agent" } else { "Focus Orchestrator" }, .Ghost, .Agent(m.agents[0].name.clone()))
+                button(mut v, l, "m", "Message Team", .Ghost, .Go(.Chat))
+                button(mut v, l, "r", "+ Add Role", .Ghost, .Ask(.Role))
+            }
+        }
+    }
+}
+
+fn wire(mut c: ui.canvas.Ctx, l: Look, size: ui.Size, x1: f32, y1: f32, x2: f32, y2: f32, on: bool) {
+    let (a, b) = (ui.canvas.Pt.new(x1 * size.w, y1 * size.h), ui.canvas.Pt.new(x2 * size.w, y2 * size.h))
+    if on { c.line(a, b, ui.canvas.StrokeStyle { width: 2.0, ink: l.accent, dash_period: 11.0, dash_duty: 0.55, caps: ui.CAP_DASH }) } else { c.line(a, b, ui.canvas.StrokeStyle { width: 1.5, ink: l.strong }) }
+}
+
+fn node(mut v: ui.View<Msg>, l: Look, s: State, m: Team, i: u64, wide: f32) {
+    let x = m.agents[i].clone()
+    let on = x.name == s.u.agent
+    let status = if m.paused { "paused" } else if x.limited { "waiting" } else { x.status.clone() }
+    let st = ui.Style { bg: .Some(if i == 0 { l.subtle } else { l.surface }), radius: 12.0, border_w: if on || i == 0 { 1.5 } else { 1.0 }, border: .Some(if on { l.accent } else { l.strong }), hover_border: .Some(l.accent), pad: ui.Insets.xy(13.0, 11.0), shadow_blur: if on { 18.0 } else { 6.0 }, shadow_dy: 3.0, shadow_alpha: 0.09 }
+    v.col("node", ui.Box { w: .Fixed(wide), gap: 6.0, style: v.style(st) }) { mut v =>
+        v.row("a", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            status_dot(mut v, l, "d", status)
+            put(mut v, "n", short(x.name, 17), 13.0, B, l.ink)
+            v.space()
+            status_pill(mut v, l, "s", status)
+        }
+        put(mut v, "r", short(x.role, 32), 11.5, R, l.soft)
+        rule(mut v, l, "l")
+        v.row("b", ui.Box {}) { mut v =>
+            put(mut v, "t", if x.talk == "" { "no messages yet" } else { short(x.talk, 18) }, 11.0, R, l.muted)
+            v.space()
+            put(mut v, "m", short(if x.model == "" { m.model } else { x.model }, 12), 10.5, C, l.muted)
+        }
+    }
+    v.on_click(.Agent(x.name.clone()))
+    v.describe_label("Inspect ${x.name}")
+}
+
+fn rich(mut v: ui.View<Msg>, l: Look, text: str, ink: ui.Color) { rich_in(mut v, l, State {}, .None, text, ink) }
+
+/// A paragraph, which can be marked where it has a spot.
+fn words_in(mut v: ui.View<Msg>, l: Look, s: State, at: Option<Spot>, key: str, text: str, size: f32, face: u8, ink: ui.Color, less: f32) {
+    match at {
+        .Some(p) => passage(mut v, l, s, key, Spot { place: "${p.place}:$key", of: p.of, wide: p.wide - less }, text, size, face, ink)
+        .None => para(mut v, key, text, size, face, ink)
+    }
+}
+
+/// Text with the few marks agents write: headings, lists, code and tables keep their lines.
+fn rich_in(mut v: ui.View<Msg>, l: Look, s: State, at: Option<Spot>, text: str, ink: ui.Color) {
+    let lines: Vec<str> = text.replace("\r\n", "\n").split("\n")
+    let code = false
+    let block = ""
+    let words = ""
+    let k = 0u64
+    let i = 0u64
+    while i <= lines.len() {
+        let line = if i < lines.len() { lines[i].clone() } else { "" }
+        let fence = line.trim().starts_with("```")
+        let head = !code && line.starts_with("#")
+        let table = !code && line.trim().starts_with("|")
+        if (i == lines.len() || fence || head || (table && block == "") || (!code && !table && line.trim() == "")) && words != "" { words_in(mut v, l, s, at, "p$k", words, 13.0, R, ink, 0.0); words = ""; k += 1 }
+        if (i == lines.len() || fence || (!code && !table)) && block != "" {
+            v.col("c$k", ui.Box { style: v.style(ui.Style { bg: .Some(l.subtle), border_w: 1.0, border: .Some(l.border), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) }) }) { mut v => words_in(mut v, l, s, at, "t$k", block, 11.5, C, l.ink, 26.0) }
+            block = ""
+            k += 1
+        }
+        i += 1
+        if fence { code = !code; continue }
+        if code || table { if block != "" { block.push("\n") }; block.push(line); continue }
+        if head { words_in(mut v, l, s, at, "h$k", line.trim_matches("#").trim(), 14.5, B, ink, 0.0); k += 1; continue }
+        if line.trim() == "" { continue }
+        if words != "" { words.push("\n") }
+        // A list's dash becomes a dot; marks of bold are dropped, since a line has one weight.
+        let plain = line.replace("**", "").replace("`", "")
+        words.push(if plain.trim().starts_with("- ") || plain.trim().starts_with("* ") { "•  ${plain.trim()[2..]}" } else { plain })
+    }
+}
+
+fn chat(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].clone()
+    let free = v.vp().w - 660.0
+    let wide = std.num.min<f32>(free, 780.0)
+    v.row("chat", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(wide), h: .Fill, gap: 12.0, pad: ui.Insets.xy(20.0, 14.0) }) { mut v =>
+            v.scroll("said", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+                if m.chat.is_empty() { nothing(mut v, l, if m.single { "Write what you want done. This agent has every skill and works in ${m.folder}." } else { "Write what you want done. The orchestrator creates the agents it needs." }) }
+                for i in 0..m.chat.len() { bubble(mut v, l, s, m, i, wide) }
+                if m.agents[0].status == "working" { put(mut v, "busy", "${m.agents[0].name} is working…", 11.5, R, l.muted) }
+            }
+            quotes(mut v, l, s, 0)
+            v.col("write", ui.Box { gap: 8.0, style: v.style(ui.Style { bg: .Some(l.surface), border_w: 1.0, border: .Some(if s.u.chat.on { l.accent } else { l.strong }), radius: 12.0, pad: ui.Insets.xy(12.0, 10.0) }) }) { mut v =>
+                area(mut v, l, s.u.chat, .Chat, if m.single { "Message the agent" } else { "Message the orchestrator, or begin with @agent to reach a role" }, 58.0)
+                rule(mut v, l, "r")
+                v.row("bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    let model = s.a.maker(t, 0).model
+                    chip(mut v, l, "m", "${s.a.maker_name(m.engine)}${if model == "" { "" } else { " · $model" }}")
+                    button(mut v, l, "a", "Attach a file", .Ghost, .Attach(.Chat))
+                    v.space()
+                    button(mut v, l, "go", "Send", .Primary, .Send(.Chat))
+                }
+            }
+        }
+    }
+}
+
+fn bubble(mut v: ui.View<Msg>, l: Look, s: State, m: Team, i: u64, wide: f32) {
+    let p = m.chat[i].clone()
+    let mine = p.from == "you"
+    v.row_ix(i, ui.Box { justify: if mine { .End } else { .Start } }) { mut v =>
+        v.col("m", ui.Box { w: if mine { .Hug } else { .Fixed(wide * 0.8) }, max_w: wide * 0.8, gap: 4.0, align: if mine { .End } else { .Start } }) { mut v =>
+            put(mut v, "w", "${if mine { "You" } else { p.from }} · ${hour_of(p.at, s.a.zone)}", 11.0, R, l.muted)
+            let st = if mine { ui.Style { bg: .Some(l.ink), radius: 12.0, pad: ui.Insets.xy(13.0, 10.0) } } else { ui.Style { bg: .Some(l.surface), border_w: 1.0, border: .Some(l.border), radius: 12.0, pad: ui.Insets.xy(13.0, 10.0) } }
+            // A short message of the user's is as wide as its words.
+            let own = v.measure_text(p.text, ui.Font.sized(13.0, R)) + 30.0
+            let w = if mine { ui.Sizing.fixed(std.num.min<f32>(own, wide * 0.8)) } else { ui.Sizing.fill() }
+            v.col("b", ui.Box { w, gap: 8.0, style: v.style(st) }) { mut v =>
+                if mine { para(mut v, "t", p.text, 13.0, R, l.surface) } else { rich_in(mut v, l, s, .Some(Spot { place: "chat:${m.id}:${p.at}:$i", of: 0, wide: wide * 0.8 - 28.0 }), p.text, l.ink) }
+                for path in p.shown() { picture(mut v, l, s.u, path, path, wide * 0.8 - 30.0, 420.0) }
+                for k in 0..p.charts.len() { bars(mut v, l, "chart$k", p.charts[k]) }
+                // Who has the work now, under the newest answer.
+                if !mine && i + 1 == m.chat.len() { for a in m.agents { if a.name != p.from && a.status == "working" {
+                    v.row("d ${a.name}", ui.Box { align: .Center, gap: 8.0, style: v.style(ui.Style { bg: .Some(l.subtle), border_w: 1.0, border: .Some(l.border), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0) }) }) { mut v =>
+                        put(mut v, "n", a.name, 12.0, B, l.ink)
+                        put(mut v, "w", short(a.role, 44), 12.0, R, l.soft)
+                        v.space()
+                        status_pill(mut v, l, "s", "working")
+                    }
+                } } }
+            }
+            if p.options.len() > 0 && i + 1 == m.chat.len() {
+                v.row("o", ui.Box { gap: 6.0, w: .Hug }) { mut v => for o in p.options { button(mut v, l, o, short(o, 40), .Plain, .Answer(o.clone())) } }
+            }
+        }
+    }
+}
+
+fn bars(mut v: ui.View<Msg>, l: Look, key: str, c: Chart) {
+    v.col(key, ui.Box { gap: 5.0, style: v.style(ui.Style { bg: .Some(l.canvas), border_w: 1.0, border: .Some(l.border), radius: 9.0, pad: ui.Insets.xy(12.0, 10.0) }) }) { mut v =>
+        put(mut v, "t", c.title, 12.0, B, l.ink)
+        let most = 0.0f64
+        for x in c.values { most = std.num.max<f64>(most, x) }
+        for i in 0..std.num.min(c.values.len(), 24) {
+            v.row_ix(i, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.row("n", ui.Box { w: .Fixed(120.0) }) { mut v => put(mut v, "t", short(c.labels[i], 18), 11.5, R, l.soft) }
+                let share = if most > 0.0 { std.num.max<f64>(c.values[i], 0.0) / most } else { 0.0 }
+                v.rect("b", ui.Box { w: .Fixed(std.num.max<f32>(share.to_f32() * 280.0, 2.0)), h: .Fixed(12.0), style: v.style(ui.Style { bg: .Some(l.accent), radius: 3.0 }) })
+                put(mut v, "v", "${c.values[i]}", 11.0, C, l.ink)
+            }
+        }
+    }
+}
+
+fn activity(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let (all_new, needs) = (0u64, 0u64)
+    // Newest first, over one team or all.
+    let list: Vec<(str, Event)> = []
+    for k in 0..s.a.data.teams.len() {
+        all_new += s.a.data.teams[k].unread()
+        for e in s.a.data.teams[k].events {
+            if e.needs_you && (s.u.all || k == t) { needs += 1 }
+            if (s.u.all || k == t) && (!s.u.needs || e.needs_you) { list.push((s.a.data.teams[k].title.clone(), e.clone())) }
+        }
+    }
+    list.sort_by({ x, y => if x.1.id > y.1.id { .Less } else if x.1.id < y.1.id { .Greater } else { .Equal } })
+    v.scroll("act", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(24.0, 18.0) }) { mut v =>
+        v.col("in", ui.Box { max_w: 820.0, gap: 2.0 }) { mut v =>
+            v.row("bar", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                segments(mut v, l, "s") { mut v =>
+                    tab(mut v, l, "one", "This team", !s.u.all, .All(false))
+                    tab(mut v, l, "all", "All teams ($all_new new)", s.u.all, .All(true))
+                }
+                button(mut v, l, "needs", "Needs you ($needs)", if s.u.needs { .Primary } else { .Plain }, .Needs)
+                v.space()
+                button(mut v, l, "read", "Mark all as read", .Ghost, .ReadAll)
+            }
+            if list.is_empty() { v.spacer("g", .Fill, .Fixed(12.0)); nothing(mut v, l, "Nothing here yet. What the team does shows up as it happens.") }
+            let day = ""
+            for k in 0..std.num.min(list.len(), 150) {
+                let e = list[k].1.clone()
+                let d = day_of(e.at, s.a.zone)
+                if d != day {
+                    v.col("day $d", ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                        put(mut v, "t", if d == day_of(s.a.now, s.a.zone) { "Today" } else { d }, 11.5, B, l.muted)
+                        rule(mut v, l, "r")
+                    }
+                    day = d
+                }
+                event_row(mut v, l, s, list[k].0, e)
+            }
+        }
+    }
+}
+
+fn event_row(mut v: ui.View<Msg>, l: Look, s: State, team: str, e: Event) {
+    let open = s.u.open == e.id
+    v.row("e${e.id}", ui.Box { gap: 8.0, style: v.style(ui.Style { radius: 10.0, hover_bg: .Some(l.hover), pad: ui.Insets.xy(10.0, 7.0) }) }) { mut v =>
+        v.row("t", ui.Box { w: .Fixed(42.0) }) { mut v => put(mut v, "t", hour_of(e.at, s.a.zone), 11.0, C, l.muted) }
+        v.row("d", ui.Box { w: .Fixed(14.0) }) { mut v => if e.unread { dot(mut v, "d", l.accent, l.accent_soft) } }
+        if open {
+            v.col("x", ui.Box { gap: 8.0, style: v.style(ui.Style { bg: .Some(l.surface), border_w: 1.0, border: .Some(l.accent), radius: 12.0, pad: ui.Insets.xy(16.0, 13.0) }) }) { mut v =>
+                put(mut v, "w", "${e.who} · ${e.what} · $team", 12.0, R, l.muted)
+                rich(mut v, l, if e.text == "" { e.what } else { lines_of(e.text, 60) }, l.ink)
+            }
+        } else {
+            put(mut v, "w", e.who, 12.5, B, l.ink)
+            if s.u.all { pill(mut v, "m", short(team, 20), l.accent_ink, l.accent_soft) }
+            if e.needs_you { pill(mut v, "n", "needs you", l.warn, l.warn_soft) }
+            v.row("p", ui.Box { h: .Fixed(18.0), style: v.style(ui.Style { clip_children: true }) }) { mut v => put(mut v, "s", short("${e.what}${if e.text == "" { "" } else { ": ${e.text}" }}", 84), 12.5, R, l.soft) }
+        }
+    }
+    v.on_click(.Open(e.id))
+    v.describe_label("${e.who}: ${e.what}")
+}
+
+fn board(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].clone()
+    let today = day_of(s.a.now, s.a.zone)
+    v.col("board", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.row("h", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            put(mut v, "t", "Board", 15.0, B, l.ink)
+            v.space()
+            button(mut v, l, "c", "+ Column", .Ghost, .Ask(.Column))
+            button(mut v, l, "n", "+ New Card", .Plain, .Ask(.Card))
+        }
+        v.row("cols", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            let cols = m.board()
+            for k in 0..cols.len() {
+                let (id, name) = cols[k].clone()
+                v.col_ix(k, ui.Box { h: .Fill, gap: 8.0, style: v.style(ui.Style { bg: .Some(l.subtle), border_w: 1.0, border: .Some(l.border), radius: 12.0, clip_children: true, pad: ui.Insets.all(10.0) }) }) { mut v =>
+                    let n = 0u64
+                    for c in m.cards { if c.column == id { n += 1 } }
+                    v.row("h", ui.Box { pad: ui.Insets.xy(4.0, 2.0) }) { mut v => put(mut v, "t", short(name, 20), 12.0, B, l.soft); v.space(); put(mut v, "n", "$n", 12.0, B, l.muted) }
+                    v.scroll("cards", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                        for c in m.cards { if c.column == id {
+                            let yours = id == "review"
+                            v.col("c${c.id}", ui.Box { gap: 6.0, style: v.style(ui.Style { bg: .Some(l.surface), border_w: 1.0, border: .Some(if yours { l.accent } else { l.border }), radius: 9.0, pad: ui.Insets.all(10.0) }) }) { mut v =>
+                                para(mut v, "t", c.title, 12.5, M, l.ink)
+                                v.row("f", ui.Box { align: .Center }) { mut v =>
+                                    put(mut v, "w", if yours { "Assigned to you" } else if c.who == "" { "unassigned" } else { short(c.who, 14) }, 11.0, if yours { B } else { R }, if yours { l.accent_ink } else { l.muted })
+                                    v.space()
+                                    // Days written as 2027-01-04 are in order as text too.
+                                    let late = c.due != "" && id != "done" && std.text.cmp(c.due, today) is .Less
+                                    if c.due != "" { put(mut v, "d", if late { "Overdue" } else if c.due == today { "Today" } else { c.due }, 11.0, R, if late { l.bad } else { l.muted }) }
+                                }
+                                v.row("m", ui.Box { gap: 2.0 }) { mut v =>
+                                    if k > 0 { button(mut v, l, "l", "←", .Ghost, .Move(c.id, false)) }
+                                    if k + 1 < cols.len() { button(mut v, l, "r", "→", .Ghost, .Move(c.id, true)) }
+                                    v.space()
+                                    button(mut v, l, "x", "×", .Ghost, .Remove(.Card, c.id))
+                                }
+                            }
+                        } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn split(mut v: ui.View<Msg>, l: Look, list: |mut ui.View<Msg>| -> (), detail: |mut ui.View<Msg>| -> ()) {
+    v.row("split", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("list", ui.Box { w: .Fixed(260.0), h: .Fill, gap: 6.0, style: v.style(ui.Style { bg: .Some(l.surface), pad: ui.Insets.all(12.0) }) }, list)
+        v.rect("r", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.border) }) })
+        v.scroll("detail", ui.Box { h: .Fill, pad: ui.Insets.xy(22.0, 18.0) }, detail)
+    }
+}
+
+fn pick_style(l: Look, on: bool) -> ui.Style {
+    ui.Style { radius: 8.0, bg: if on { .Some(l.accent_soft) } else { .None }, hover_bg: .Some(if on { l.accent_soft } else { l.hover }), pad: ui.Insets.xy(11.0, 9.0) }
+}
+
+fn artifacts(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].clone()
+    let now = s.shown_artifact(t)
+    split(mut v, l, { mut v =>
+        if m.artifacts.is_empty() { nothing(mut v, l, "Reports, pages and other files that agents show you will be listed here.") }
+        for k in 0..m.artifacts.len() {
+            let x = m.artifacts[m.artifacts.len() - 1 - k].clone()
+            v.col_ix(k, ui.Box { gap: 2.0, style: v.style(pick_style(l, x.id == now)) }) { mut v =>
+                put(mut v, "n", short(x.name, 30), 12.5, B, l.ink)
+                put(mut v, "b", "by ${x.by} · v${x.versions.len()} · ${ago(x.at, s.a.now)}", 11.0, R, l.muted)
+            }
+            v.on_click(.Artifact(x.id))
+            v.describe_label(x.name)
+        }
+    }, { mut v =>
+        for x in m.artifacts { if x.id == now {
+            let n = if s.u.version == 0 { x.versions.len() } else { s.u.version }
+            card(mut v, l, "a", { mut v =>
+                v.row("h", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    chip(mut v, l, "v", "v$n of ${x.versions.len()}")
+                    if n > 1 { button(mut v, l, "old", "Older", .Ghost, .Version(n - 1)) }
+                    if n < x.versions.len() { button(mut v, l, "new", "Newer", .Ghost, .Version(n + 1)) }
+                    v.space()
+                    let file = x.file(n)
+                    if file != "" { button(mut v, l, "open", "Open", .Plain, .OpenFile(file.clone())); button(mut v, l, "show", "Show in folder", .Plain, .ShowFile(file)) } else {
+                        if is_page(x.name) { button(mut v, l, "page", "Open in browser", .Plain, .Page) } else if !(low_ends(x.name, ".svg")) { button(mut v, l, "word", "Word", .Plain, .Print(true)) }
+                        button(mut v, l, "pdf", "PDF", .Plain, .Print(false))
+                        button(mut v, l, "exp", "Export", .Plain, .Export)
+                    }
+                }
+                put(mut v, "n", x.name, 18.0, B, l.ink)
+                if x.note != "" { para(mut v, "note", x.note, 12.5, R, l.soft) }
+                rule(mut v, l, "r")
+                // As wide as the card's inside.
+                let wide = v.vp().w - 660.0 - 261.0 - 44.0 - 32.0
+                let spot = Spot { place: "art:${x.id}:$n", of: x.id, wide }
+                show(mut v, l, s, x, n, spot)
+            })
+            v.col("say", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                quotes(mut v, l, s, x.id)
+                let count = 0u64
+                for q in s.u.quotes { if q.of == x.id { count += 1 } }
+                v.row("c", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    input(mut v, l, s.u, "f", if count == 0 { "Comment, or drag over a passage" } else { "Anything else for ${x.by}" }, F_COMMENT)
+                    v.on_key(.Enter, ui.Mods {}, .Remark(x.id))
+                    button(mut v, l, "go", if count == 0 { "Comment" } else if count == 1 { "Send 1 comment" } else { "Send $count comments" }, .Primary, .Remark(x.id))
+                }
+            }
+        } }
+    })
+}
+
+fn low_ends(name: str, end: str) -> bool { name.lower().ends_with(end) }
+
+/// What version `n` of an artifact looks like.
+fn show(mut v: ui.View<Msg>, l: Look, s: State, x: Artifact, n: u64, spot: Spot) {
+    let file = x.file(n)
+    let sort = sort_of(if file == "" { x.name } else { file })
+    let text = lines_of(x.text(n), 400)
+    let key = x.sheet(n)
+    if sort == .Picture && file != "" { picture(mut v, l, s.u, "pic", file, spot.wide, 2000.0); return }
+    if key != "" {
+        match s.u.sheets.get_cloned(key) {
+            .Some(list) => {
+                if list.is_empty() { put(mut v, "wait", "Drawing its pages…", 12.5, R, l.muted); return }
+                if list[0] != "!" {
+                    for k in 0..list.len() { v.col("page$k", ui.Box { w: .Hug, style: v.style(ui.Style { border_w: 1.0, border: .Some(l.border), radius: 6.0 }) }) { mut v => picture(mut v, l, s.u, "p", list[k], spot.wide - 2.0, 4000.0) } }
+                    return
+                }
+                para(mut v, "sorry", if sort == .Pdf { "This computer has nothing that draws a PDF's pages, so here is its text." } else { "Chrome or Edge is needed to show how it looks, so here is its text." }, 12.0, R, l.muted)
+            }
+            .None => { put(mut v, "wait", "Drawing its pages…", 12.5, R, l.muted); return }
+        }
+    }
+    if sort == .Film || sort == .Other { para(mut v, "film", "${if sort == .Film { "Press Open to play it" } else { "Press Open to see it" }} with your computer's own program for it.", 12.5, R, l.soft); return }
+    let low = x.name.lower()
+    if file != "" || low.ends_with(".md") || low.ends_with(".txt") { rich_in(mut v, l, s, .Some(spot.clone()), text, l.ink) } else { passage(mut v, l, s, "t", spot, text, 11.5, C, l.ink) }
+}
+
+/// Whether a browser shows the file, and showing is all it does with it.
+pub fn is_page(name: str) -> bool { let x = name.lower(); x.ends_with(".html") || x.ends_with(".htm") || x.ends_with(".svg") }
+
+fn tickets(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].clone()
+    let now = s.shown_ticket(t)
+    split(mut v, l, { mut v =>
+        put(mut v, "h", "Tickets (${m.open_tickets()} open)", 12.0, B, l.ink)
+        if m.tickets.is_empty() { nothing(mut v, l, "When an agent needs a decision or something only you have, it opens a ticket.") }
+        for k in 0..m.tickets.len() {
+            let x = m.tickets[m.tickets.len() - 1 - k].clone()
+            v.col_ix(k, ui.Box { gap: 4.0, style: v.style(pick_style(l, x.id == now)) }) { mut v =>
+                v.row("a", ui.Box { align: .Center }) { mut v =>
+                    status_pill(mut v, l, "k", if x.status == "open" { x.kind } else { x.status })
+                    v.space()
+                    put(mut v, "t", ago(x.at, s.a.now), 10.5, R, l.muted)
+                }
+                para(mut v, "n", x.title, 12.5, B, if x.status == "open" { l.ink } else { l.muted })
+                put(mut v, "b", "by ${x.by}${if x.due == "" { "" } else { " · due ${x.due}" }}", 11.0, R, l.muted)
+            }
+            v.on_click(.Ticket(x.id))
+            v.describe_label(x.title)
+        }
+    }, { mut v =>
+        for x in m.tickets { if x.id == now {
+            card(mut v, l, "t", { mut v =>
+                v.row("h", ui.Box { align: .Center }) { mut v =>
+                    status_pill(mut v, l, "k", if x.status == "open" { x.kind } else { x.status })
+                    v.space()
+                    put(mut v, "b", "Opened by ${x.by} · ${ago(x.at, s.a.now)}", 11.5, R, l.muted)
+                }
+                para(mut v, "n", x.title, 17.0, B, l.ink)
+                if x.body != "" { rich(mut v, l, x.body, l.soft) }
+                if x.status == "open" {
+                    if x.options.len() > 0 { v.col("o", ui.Box { gap: 6.0 }) { mut v => for o in x.options { button(mut v, l, o, short(o, 70), .Plain, .Set(F_TICKET, o.clone())) } } }
+                    v.row("r", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        input(mut v, l, s.u, "f", "Type your answer", F_TICKET)
+                        v.on_key(.Enter, ui.Mods {}, .Resolve)
+                        button(mut v, l, "go", "Resolve", .Primary, .Resolve)
+                        button(mut v, l, "no", "Cancel", .Plain, .Drop)
+                    }
+                } else {
+                    v.row("done", ui.Box { style: v.style(ui.Style { bg: .Some(l.subtle), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) }) }) { mut v => para(mut v, "t", if x.status == "resolved" { "Resolved: ${x.answer}" } else { "Cancelled" }, 12.5, M, if x.status == "resolved" { l.ok } else { l.muted }) }
+                }
+            })
+        } }
+    })
+}
+
+fn meetings(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].clone()
+    let start = monday(s.a.now, s.a.zone, s.u.weeks)
+    let today = day_of(s.a.now, s.a.zone)
+    let hour = std.num.parse_i64(hour_of(s.a.now, s.a.zone)[..2]) ?? 0
+    v.col("cal", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+        v.row("bar", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            put(mut v, "t", "Meetings, ${day_head(start, s.a.zone)} to ${day_head(start + 6 * DAY, s.a.zone)}", 15.0, B, l.ink)
+            v.spacer("g", .Fixed(6.0), .Fixed(1.0))
+            button(mut v, l, "p", "←", .Plain, .Week(-1))
+            button(mut v, l, "n", "Today", .Plain, .Week(0))
+            button(mut v, l, "f", "→", .Plain, .Week(1))
+            v.space()
+            button(mut v, l, "sch", "+ Schedule", .Plain, .Ask(.Schedule))
+            button(mut v, l, "new", "+ Meeting", .Primary, .Ask(.Meeting))
+        }
+        v.scroll("grid", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.surface), border_w: 1.0, border: .Some(l.border), radius: 12.0, clip_children: true }) }) { mut v =>
+            v.row("days", ui.Box { h: .Fixed(34.0), align: .Center, style: v.style(ui.Style { bg: .Some(l.subtle) }) }) { mut v =>
+                v.spacer("x", .Fixed(56.0), .Fixed(1.0))
+                for d in 0..7i64 {
+                    let at = start + d * DAY
+                    let on = day_of(at, s.a.zone) == today
+                    v.row_ix(d.to_u64(), ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: if on { .Some(l.accent_soft) } else { .None } }) }) { mut v => put(mut v, "t", day_head(at, s.a.zone), 11.5, B, if on { l.accent_ink } else { l.soft }) }
+                }
+            }
+            for h in 7..22i64 {
+                rule(mut v, l, "r$h")
+                v.row("h$h", ui.Box { min_h: 52.0 }) { mut v =>
+                    v.row("t", ui.Box { w: .Fixed(56.0), justify: .Center, pad: ui.Insets.xy(0.0, 6.0) }) { mut v => put(mut v, "t", "${if h < 10 { "0" } else { "" }}$h:00", 10.5, C, l.muted) }
+                    for d in 0..7i64 {
+                        let day = day_of(start + d * DAY, s.a.zone)
+                        v.col_ix(d.to_u64(), ui.Box { gap: 4.0, pad: ui.Insets.all(4.0) }) { mut v =>
+                            for x in m.meetings { if x.day == day && x.hour == h {
+                                let live = day == today && h == hour
+                                let past = std.text.cmp(day, today) is .Less || day == today && h < hour
+                                slot(mut v, l, "m${x.id}", x.title, if live { "Live" } else if past { "Ended" } else { x.who }, if live { l.ok_soft } else if past { l.subtle } else { l.accent_soft }, .Remove(.Meeting, x.id))
+                            } }
+                            for x in m.timers { if day_of(x.at, s.a.zone) == day && hour_of(x.at, s.a.zone).starts_with("${if h < 10 { "0" } else { "" }}$h") {
+                                slot(mut v, l, "s${x.id}", x.text, if x.every == "" { "Once, ${x.who}" } else { "Every ${x.every}, ${x.who}" }, l.warn_soft, .Remove(.Schedule, x.id))
+                            } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn slot(mut v: ui.View<Msg>, l: Look, key: str, title: str, about: str, bg: ui.Color, move gone: Msg) {
+    v.col(key, ui.Box { gap: 2.0, style: v.style(ui.Style { bg: .Some(bg), radius: 7.0, pad: ui.Insets.xy(7.0, 5.0) }) }) { mut v =>
+        para(mut v, "t", short(title, 40), 11.5, B, l.ink)
+        if about != "" { para(mut v, "a", about, 10.5, R, l.soft) }
+        v.text("x", "Remove", v.style(ui.Style { font: ui.Font.sized(10.0, R), color: .Some(l.muted), hover_color: .Some(l.bad) }))
+        v.on_click(gone.clone())
+        v.describe_label("Remove $title")
+    }
+}
+
+/// One card of a screen that is a list of cards: a title, lines under it, and what can be done.
+fn thing(mut v: ui.View<Msg>, l: Look, key: str, title: str, under: str, note: str, acts: |mut ui.View<Msg>| -> ()) {
+    card(mut v, l, key, { mut v =>
+        put(mut v, "t", title, 13.0, B, l.ink)
+        if under != "" { para(mut v, "u", under, 11.5, R, l.muted) }
+        if note != "" { para(mut v, "n", note, 12.0, R, l.soft) }
+        v.row("acts", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }, acts)
+    })
+}
+
+/// Two cards beside each other.
+fn pairs(mut v: ui.View<Msg>, n: u64, each: |mut ui.View<Msg>, u64| -> ()) {
+    let i = 0u64
+    while i < n {
+        v.row_ix(i, ui.Box { gap: 12.0 }) { mut v =>
+            v.col("a", ui.Box {}) { mut v => each(mut v, i) }
+            v.col("b", ui.Box {}) { mut v => if i + 1 < n { each(mut v, i + 1) } }
+        }
+        i += 2
+    }
+}
+
+fn contacts(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].contacts.clone()
+    page(mut v, l, "Contacts", .Some(("+ Add Contact", .Ask(.Contact)))) { mut v =>
+        if m.is_empty() { nothing(mut v, l, "People this work is for or depends on. Agents add those they learn of.") }
+        pairs(mut v, m.len(), { mut v, i => thing(mut v, l, "c", m[i].name, m[i].role, m[i].note, { mut v => v.space(); button(mut v, l, "x", "Remove", .Ghost, .Remove(.Contact, m[i].id)) }) })
+    }
+}
+
+fn calendar(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].clone()
+    let today = day_of(s.a.now, s.a.zone)
+    m.milestones.sort_by({ x, y => std.text.cmp(x.day, y.day) })
+    page(mut v, l, "Calendar & Milestones", .Some(("+ New Milestone", .Ask(.Milestone)))) { mut v =>
+        if m.milestones.is_empty() { nothing(mut v, l, "Dates that matter for this team. Cards due by a date count towards it.") }
+        for x in m.milestones {
+            // What is due by that day.
+            let (all, done) = (0u64, 0u64)
+            for c in m.cards { if c.due != "" && !(std.text.cmp(c.due, x.day) is .Greater) { all += 1; if c.column == "done" { done += 1 } } }
+            thing(mut v, l, "m${x.id}", x.title, "${x.day}${if std.text.cmp(x.day, today) is .Less { " · past" } else if x.day == today { " · today" } else { "" }}", x.note, { mut v =>
+                put(mut v, "c", if all == 0 { "No cards due by then" } else { "$done of $all cards done" }, 11.5, R, l.muted)
+                v.space()
+                button(mut v, l, "x", "Remove", .Ghost, .Remove(.Milestone, x.id))
+            })
+        }
+    }
+}
+
+fn projects(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].projects.clone()
+    page(mut v, l, "Projects & Project Chats", .Some(("+ Link Project", .Ask(.Project)))) { mut v =>
+        if m.is_empty() { nothing(mut v, l, "Other folders this team works with. Agents are told of them.") }
+        pairs(mut v, m.len(), { mut v, i => thing(mut v, l, "p", m[i].name, m[i].folder, m[i].note, { mut v =>
+            button(mut v, l, "c", "New chat about it", .Plain, .Work(m[i].id))
+            v.space()
+            button(mut v, l, "x", "Remove", .Ghost, .Remove(.Project, m[i].id))
+        }) })
+    }
+}
+
+fn accounts(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].accounts.clone()
+    page(mut v, l, "Accounts", .Some(("+ Add Account", .Ask(.Account)))) { mut v =>
+        para(mut v, "note", "Passwords and 2FA secrets are kept sealed on this computer. Agents are never told them: the app types them into the site they belong to, in a browser profile, when an agent asks for it. An agent that drives that browser could still read the page.", 12.0, R, l.muted)
+        pairs(mut v, m.len(), { mut v, i => thing(mut v, l, "a", m[i].name, "${m[i].login}${if m[i].site == "" { "" } else { " · ${m[i].site}" }}${if m[i].password == "" { "" } else { " · password kept" }}", m[i].note, { mut v =>
+            let code: Option<str> = .None
+            for (id, secret) in s.u.secrets { if id == m[i].id { code = totp(secret, s.a.now) } }
+            match code {
+                .Some(c) => {
+                    put(mut v, "k", c, 14.0, C, l.ink)
+                    put(mut v, "left", "${30 - s.a.now % 30} s", 11.0, R, l.muted)
+                    button(mut v, l, "cp", "Copy 2FA", .Plain, .Copy(c.replace(" ", "")))
+                }
+                .None => put(mut v, "k", "No 2FA secret", 11.5, R, l.muted)
+            }
+            v.space()
+            button(mut v, l, "ch", "Change", .Ghost, .Change(.Account, m[i].id))
+            button(mut v, l, "x", "Remove", .Ghost, .Remove(.Account, m[i].id))
+        }) })
+    }
+}
+
+fn browsers(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].browsers.clone()
+    page(mut v, l, "Browser Profiles", .Some(("+ New Profile", .Ask(.Browser)))) { mut v =>
+        para(mut v, "note", "Each profile is a Chrome or Edge of its own. Open it once and sign in; agents of this team may then open it and work in it.", 12.0, R, l.muted)
+        pairs(mut v, m.len(), { mut v, i => thing(mut v, l, "b", m[i].name, if m[i].folder == "" { "A folder of its own in viber-team's data" } else { m[i].folder }, m[i].note, { mut v =>
+            button(mut v, l, "o", "Open", .Plain, .Browse(if m[i].folder == "" { "profile-${m[i].id}" } else { m[i].folder.clone() }))
+            v.space()
+            button(mut v, l, "x", "Remove", .Ghost, .Remove(.Browser, m[i].id))
+        }) })
+    }
+}
+
+fn messages(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].posts.clone()
+    page(mut v, l, "Inter-Agent Messages", .None) { mut v =>
+        if m.is_empty() { nothing(mut v, l, "What agents write to each other will be listed here, the newest first.") }
+        for k in 0..std.num.min(m.len(), 100) {
+            let p = m[m.len() - 1 - k].clone()
+            card(mut v, l, "m$k", { mut v =>
+                v.row("h", ui.Box {}) { mut v => put(mut v, "w", "${p.from} → ${p.to}", 12.0, B, l.soft); v.space(); put(mut v, "t", hour_of(p.at, s.a.zone), 11.0, R, l.muted) }
+                rich(mut v, l, lines_of(p.text, 40), l.ink)
+            })
+        }
+    }
+}
+
+fn usage(mut v: ui.View<Msg>, l: Look, s: State, _t: u64) {
+    let (usd, into, out) = (0.0f64, 0i64, 0i64)
+    for t in s.a.data.teams { for x in t.agents { usd += x.usd; into += x.tokens_in; out += x.tokens_out } }
+    page(mut v, l, "Token Usage", .None) { mut v =>
+        v.row("stats", ui.Box { gap: 12.0 }) { mut v =>
+            for (name, x) in [("Total spend", dollars(usd)), ("Input tokens", thousands(into)), ("Output tokens", thousands(out))] {
+                card(mut v, l, name, { mut v => put(mut v, "n", name, 11.5, R, l.muted); put(mut v, "v", x, 22.0, C, l.ink) })
+            }
+        }
+        para(mut v, "note", "Spend is what Claude Code reports for each turn; on a subscription you are not billed for it. Codex reports tokens only, and other coding agents tokens at most.", 12.0, R, l.muted)
+        for t in s.a.data.teams {
+            card(mut v, l, "t${t.id}", { mut v =>
+                v.row("h", ui.Box {}) { mut v => put(mut v, "n", t.title, 13.0, B, l.ink); v.space(); put(mut v, "u", dollars(t.usd()), 13.0, C, l.ink) }
+                for x in t.agents {
+                    v.row("a ${x.name}", ui.Box {}) { mut v =>
+                        let model = if x.model == "" { t.model.clone() } else { x.model.clone() }
+                        put(mut v, "n", "${x.name}${if model == "" { "" } else { " · $model" }}", 12.0, R, l.soft)
+                        v.space()
+                        put(mut v, "u", "${thousands(x.tokens_in)} in · ${thousands(x.tokens_out)} out · ${dollars(x.usd)}", 11.5, C, l.muted)
+                    }
+                }
+            })
+        }
+    }
+}
+
+fn webhooks(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
+    let m = s.a.data.teams[t].hooks.clone()
+    page(mut v, l, "Webhooks", .Some(("+ Create Webhook", .Ask(.Webhook)))) { mut v =>
+        if s.a.data.port == 0 { para(mut v, "off", "No port could be opened, so webhooks are not heard.", 12.5, M, l.bad) }
+        if m.is_empty() { nothing(mut v, l, "An address on this computer that wakes an agent when a script or a tool calls it by POST.") }
+        for x in m {
+            card(mut v, l, "w${x.id}", { mut v =>
+                v.row("h", ui.Box { align: .Center }) { mut v => put(mut v, "n", x.name, 13.0, B, l.ink); v.space(); status_pill(mut v, l, "s", if x.on { "Active" } else { "Off" }) }
+                para(mut v, "u", "POST ${s.a.hook_url(x.key)}", 11.0, C, l.muted)
+                para(mut v, "t", "Wakes ${x.to}${if x.note == "" { "" } else { ": ${x.note.trim_matches(".")}" }}. Called ${x.calls} times.", 12.0, R, l.soft)
+                v.row("acts", ui.Box { gap: 6.0 }) { mut v =>
+                    button(mut v, l, "cp", "Copy address", .Plain, .Copy(s.a.hook_url(x.key)))
+                    button(mut v, l, "on", if x.on { "Turn off" } else { "Turn on" }, .Plain, .Hook(x.id))
+                    v.space()
+                    button(mut v, l, "x", "Remove", .Ghost, .Remove(.Webhook, x.id))
+                }
+            })
+        }
+    }
+}
+
+/// What can run an agent: the coding agents on this computer, the user's profiles, and the model
+/// that looks at pictures.
+fn makers(mut v: ui.View<Msg>, l: Look, s: State) {
+    page(mut v, l, "Coding Agents", .Some(("+ New Profile", .Ask(.Profile)))) { mut v =>
+        card(mut v, l, "found", { mut v =>
+            put(mut v, "h", "On this computer", 13.0, B, l.ink)
+            let (here, not) = ("", "")
+            for k in kinds() {
+                if k.id == "acp" { continue }
+                if s.a.found.contains(k.id) { if here != "" { here.push(", ") }; here.push(k.name) } else { if not != "" { not.push(", ") }; not.push(k.name) }
+            }
+            para(mut v, "a", if here == "" { "None was found. Install one and sign in to it once, then open this app again." } else { here }, 12.5, R, l.ink)
+            para(mut v, "b", "Also known to the app: $not. Any other that speaks the Agent Client Protocol works through a profile.", 11.5, R, l.muted)
+        })
+        card(mut v, l, "vision", { mut v =>
+            let x = s.a.data.vision.clone()
+            put(mut v, "h", "Vision model", 13.0, B, l.ink)
+            para(mut v, "a", if x.model == "" { "None. Agents whose own model cannot look at pictures can ask one set here." } else { "${x.model} at ${x.address()}${if x.key == "" { ", without a key" } else { "" }}" }, 12.0, R, l.soft)
+            v.row("acts", ui.Box { gap: 6.0 }) { mut v =>
+                button(mut v, l, "ch", if x.model == "" { "Set one" } else { "Change" }, .Plain, .Change(.Vision, 0))
+                if x.model != "" { button(mut v, l, "x", "Remove", .Ghost, .Remove(.Vision, 0)) }
+            }
+        })
+        put(mut v, "p", "Profiles", 13.0, B, l.ink)
+        let m = s.a.data.profiles.clone()
+        if m.is_empty() { nothing(mut v, l, "A profile is a coding agent with another sign-in, program, environment or model. Teams and agents pick it by its name.") }
+        pairs(mut v, m.len(), { mut v, i => thing(mut v, l, "p", m[i].name, kind_of(m[i].kind).name, "${if m[i].program == "" { "" } else { "${m[i].program} ${m[i].args} " }}${if m[i].model == "" { "The team's model" } else { m[i].model }}${if m[i].effort == "" { "" } else { ", ${m[i].effort} effort" }}${if m[i].home == "" { "" } else { ", signed in at ${m[i].home}" }}${if m[i].env == "" { "" } else { ", own environment" }}", { mut v =>
+            v.space()
+            button(mut v, l, "ch", "Change", .Ghost, .Change(.Profile, m[i].id))
+            button(mut v, l, "x", "Remove", .Ghost, .Remove(.Profile, m[i].id))
+        }) })
+    }
+}

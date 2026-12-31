@@ -1,0 +1,431 @@
+/// The program: a window, and a loop that carries out what the engine and the user ask for.
+namespace viber
+
+/// How long the window may show nothing new, in milliseconds.
+priv const BEAT: u64 = 100
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random } {
+    provide { ui.WindowHost, ui.desktop.Host.Live, WinSys } { run() }
+}
+
+/// The time now and how far local time is ahead of UTC, both in seconds.
+priv fn clock() -> (i64, i64) needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    (t.ns / 1_000_000_000, std.sys.Clock.zone_offset(t) catch { _ => 0i64 })
+}
+
+/// The folder a file is in.
+fn folder_of(path: str) -> str {
+    let i = path.len()
+    let b = std.bytes.of_str(path)
+    while i > 0 { i -= 1; if b[i] == '/' || b[i] == '\\' { return path[..i].clone() } }
+    "."
+}
+
+fn run() -> u8 needs { ui.WindowHost, ui.desktop.Host, WinSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random } {
+    let demo = std.sys.Env.var_non_empty("VIBER_DEMO") is .Some(_)
+    let dir = data_dir()
+    let a = App {}
+    let (now, zone) = clock()
+    a.now = now
+    a.zone = zone
+    a.dir = dir.clone()
+    let trouble = ""
+    if demo { a.data = demo_data(now, zone) } else {
+        match load(dir) { .Ok(d) => a.data = d, .Err(why) => trouble = why }
+    }
+    // The user's own skills go before those that came with the app.
+    find_skills("$dir/skills", mut a.skills)
+    let exe = std.sys.Process.self_path() catch { _ => "" }
+    let beside = std.sys.Env.var_non_empty("VIBER_SKILLS") ?? "${folder_of(exe)}/skills"
+    if !(std.sys.Fs.exists(beside) catch { _ => false }) { beside = "skills" }
+    find_skills(beside, mut a.skills)
+    let host = Host.new()
+    host.skills_dir = std.sys.Fs.resolve(beside) catch { _ => "" }
+    host.fake = std.sys.Env.var_non_empty("VIBER_AGENT") ?? ""
+    a.found = if demo { ["claude", "codex", "omp", "antigravity"] } else { find_makers() }
+    if !demo {
+        a.wake()
+        a.data.port = host.listen(a.data.port)
+    }
+    let s = State.new(move a)
+    if trouble != "" { s.tell(trouble); s.u.note_until = now + 3600 }
+    s.u.icon = show_icon()
+    for t in s.a.data.teams { for x in t.accounts { if x.code != "" && unseal(dir, x.code) is .Some(k) { s.u.secrets.push((x.id, k)) } } }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(BEAT)
+    let saved = now
+    let last = now
+    // How many more turns the chat goes to its end: a new message has its height only once drawn.
+    let down: u32 = 3
+    let seen = (0i64, 0u64)
+    let size = ui.Size { w: 1440.0, h: 900.0 }
+    while r.next(mut s, { s, mut sh =>
+        sh.window_with(ui.app.MAIN, "viber-team", ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.Size { w: 1160.0, h: 680.0 }), visible: !s.u.away }, theme: if s.a.data.dark { .Dark } else { .Light } })
+        sh.on_close(.Shut)
+    }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut cmds =>
+        on(mut s, move m)
+        // The keyboard goes where the user will write next.
+        for x in s.asks {
+            if x is .Focus(p) { cmds.focus(place_of(p)) }
+            if x is .Field { cmds.focus(first_field(s.u.over)) }
+        }
+    }) {
+        if r.open_error_count() > 0 { break }
+        match icon_asked() { 1 => { s.u.away = false; r.invalidate_all() }, 2 => break, _ => {} }
+        let (now, zone) = clock()
+        s.a.now = now
+        s.a.zone = zone
+        let news = false
+        if !demo {
+            news = host.poll(mut s.a)
+            for (team, agent) in s.a.silent() { host.halt(team, agent); s.a.finish(team, agent, "", "The coding agent said nothing for half an hour."); news = true }
+            s.a.pump()
+        }
+        // Times on the screen go on by themselves: codes each second, the rest twice a minute.
+        if now - last >= 30 || (now != last && (s.u.note != "" || s.u.screen == .Accounts)) { last = now; news = true }
+        if now > s.u.note_until { s.u.note = "" }
+        while s.a.wants.len() > 0 {
+            let w = s.a.wants.remove(0) catch { _ => break }
+            news = true
+            if !demo || w is .Export { .. } { s.want(move w, mut host, dir) }
+        }
+        for x in host.back(now) { news = true; s.done(x) }
+        // Notifications are for what happens while the user is not looking.
+        for (title, text) in std.mem.take(mut s.a.tells) { if !demo { notify(title, short(text, 200)) } }
+        if s.refresh(mut r, mut host, dir) { news = true }
+        while s.asks.len() > 0 {
+            let x = s.asks.remove(0) catch { _ => break }
+            news = true
+            if x is .Quit { r.request_quit() }
+            if x is .Down { down = 3 }
+            s.carry_out(move x, mut r, mut host, dir)
+        }
+        // A new message in the chat shows itself, and so does another team's chat.
+        let said = match s.t() { .Some(t) => (s.u.team, s.a.data.teams[t].chat.len()), .None => (0i64, 0u64) }
+        if said.0 != seen.0 || said.1 != seen.1 { seen = said; down = 3 }
+        if down > 0 && s.u.screen == .Chat {
+            down -= 1
+            news = true
+            let _ = to_end(mut r, node_at(["app", "main", "stage", "work", "chat", "in", "said"]))
+        }
+        // What is being written stays in view.
+        for (p, a) in [(Pad.Chat, s.u.chat.clone()), (.Prompt, s.u.prompt.clone()), (.Playbook, s.u.playbook.clone())] {
+            if a.on && a.caret == a.text.len() && to_end(mut r, place_of(p).child("in")) { news = true }
+        }
+        if s.a.dirty && now - saved >= 2 && !demo && trouble == "" {
+            saved = now
+            s.a.dirty = false
+            if !save(dir, s.a.data) { s.tell("The data could not be saved in $dir."); s.a.dirty = true }
+        }
+        if news { r.invalidate_all() }
+    }
+    if !demo && trouble == "" { let _ = save(dir, s.a.data) }
+    host.close()
+    drop_icon()
+    0
+}
+
+/// Shows the end of a scrolling part, and says whether that moved it.
+fn to_end(mut r: ui.app.Runner<ui.app.Main, Msg>, id: ui.Id) -> bool {
+    let t = r.now_ns()
+    let moved = false
+    if r.take_slot(0) is .Some(w) {
+        if w.session.scene.scroll_range_of(id) is .Some(x) { moved = w.session.scene.eph.scroll_by(id, 1.0e6, x.most, t) }
+        r.restore_slot(0, move w)
+    }
+    moved
+}
+
+/// The part of the window with these names, from the outermost in.
+fn node_at(names: Vec<str>) -> ui.Id {
+    let id = ui.key("root")
+    for n in names { id = id.child(n) }
+    id
+}
+
+/// Where on the window a text is.
+fn place_of(p: Pad) -> ui.Id {
+    match p {
+        .Chat => node_at(["app", "main", "stage", "work", "chat", "in", "write", "area"])
+        .Prompt => node_at(["over", "at", "box", "body", "prompt", "area"])
+        .Playbook => node_at(["app", "main", "dock", "set", "play", "b", "area"])
+    }
+}
+
+/// Where the first field of the open box is.
+fn first_field(o: Over) -> ui.Id {
+    if o is .Palette { node_at(["over", "at", "box", "q", "field"]) } else { node_at(["over", "at", "box", "fields"]).index(0).child("f") }
+}
+
+/// Does what the engine wants done outside it.
+fn State.want(mut s: State, move w: Want, mut host: Host, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Clock, WinSys, ui.desktop.Host } {
+    match move w {
+        .Turn(run) => {
+            let (team, agent) = (run.team, run.agent.clone())
+            let env = if run.maker.env == "" { Option.Some("") } else { unseal(dir, run.maker.env) }
+            let why = match env { .Some(e) => host.start(run, e, s.a.data.permission), .None => "The environment of the profile ${run.maker.name} cannot be opened on this computer. Enter it again." }
+            if why != "" {
+                // Trying again would not help: nothing changes until the user does something.
+                if s.a.at(team) is .Some(t) && s.a.data.teams[t].member(agent) is .Some(i) { s.a.data.teams[t].agents[i].tries = 9 }
+                s.a.finish(team, agent, "", why)
+            }
+        }
+        .Halt { team, agent } => host.halt(team, agent)
+        .Read { team, agent, name, path, note } => {
+            let sort = sort_of(path)
+            if sort == .Text || sort == .Page { s.a.artifact_read(team, agent, name, read_text(path), "", note); return }
+            let file = copy_file(path, dir)
+            let inside = if sort == .Pdf || sort == .Word { std.sys.Fs.read_regular_bounded(file, 67_108_864) catch { _ => std.bytes.Bytes.new() } } else { std.bytes.Bytes.new() }
+            let text = if sort == .Pdf { pdf_text(inside.view_of()) } else if sort == .Word { word_text(inside.view_of()) } else { "" }
+            s.a.artifact_read(team, agent, name, if file == "" { .None } else { .Some(text) }, file, note)
+        }
+        .Browse { folder } => { let _ = try std.sys.Fs.make_dir_all(folder); if !open_browser(folder) { s.tell("Neither Chrome nor Edge was found.") } }
+        .Look { team, agent, path, ask } => {
+            let why = s.look(mut host, dir, team, agent, path, ask)
+            if why != "" { s.a.report(team, agent, "The app could not have `$path` looked at: $why") }
+        }
+        .Fill { team, agent, account, what, folder } => s.fill(dir, team, agent, account, what, folder)
+        .Hook { team, agent, name, to, note } => match new_key() {
+            .Some(key) => s.a.hook_made(team, agent, name, to, note, key)
+            .None => s.tell("The system gave no random numbers, so there is no webhook.")
+        }
+        .Export { name, text, file } => {
+            let at = if file == "" { s.keep(dir, "exports", name, text) } else { file }
+            if at == "" { s.tell("It could not be written.") } else { s.tell("Written to $at"); let _ = try ui.desktop.reveal_file(at) }
+        }
+    }
+}
+
+/// Writes a text into a folder of the app's own and returns where it is, or nothing.
+fn State.keep(s: State, dir: str, sub: str, name: str, text: str) -> str needs { std.sys.Fs } {
+    let folder = "$dir/$sub"
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let path = "$folder/${file_name(name)}"
+    if (try std.sys.Fs.write_atomic(path, text)) is .Ok(_) { path } else { "" }
+}
+
+/// Does what only the loop can: the clipboard, the system's dialogs, the keyboard's place.
+fn State.carry_out(mut s: State, move x: Ask, mut r: ui.app.Runner<ui.app.Main, Msg>, mut host: Host, dir: str)
+    needs { ui.WindowHost, ui.desktop.Host, WinSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    match move x {
+        .Paste(p) => if r.take_slot(0) is .Some(w) {
+            let got = w.sh.clipboard_read() ?? ""
+            r.restore_slot(0, move w)
+            if got != "" { on(mut s, .Edit(p, .Type(got.replace("\r\n", "\n")))) }
+        }
+        .Copy(text) => if r.take_slot(0) is .Some(w) { let _ = w.sh.clipboard_write(text); r.restore_slot(0, move w) }
+        .Folder(at) => match try ui.desktop.open_files(ui.desktop.OpenFileOptions { can_choose_files: false, can_choose_directories: true }) {
+            .Ok(.Some(list)) => if list.len() > 0 { s.u.f[at] = list[0].clone() }
+            .Ok(.None) => {}
+            .Err(_) => s.tell("This system has no folder dialog here. Type the path.")
+        }
+        .File(p) => match try ui.desktop.open_files(ui.desktop.OpenFileOptions { allows_multiple: true }) {
+            .Ok(.Some(list)) => for f in list { on(mut s, .Edit(p, .Type("\nFile: $f\n"))) }
+            .Ok(.None) => {}
+            .Err(_) => s.tell("This system has no file dialog here. Write the file's path in the text.")
+        }
+        .OpenPage { name, text } => {
+            if !is_page(name) { return }
+            let at = s.keep(dir, "pages", name, text)
+            if at == "" || !open_path(at) { s.tell("It could not be opened.") }
+        }
+        .Browse(folder) => {
+            let at = if folder.contains("/") || folder.contains("\\") { folder } else { "$dir/browsers/$folder" }
+            let _ = try std.sys.Fs.make_dir_all(at)
+            if !open_browser(at) { s.tell("Neither Chrome nor Edge was found.") }
+        }
+        .SaveTeam(id) => if s.a.at(id) is .Some(t) {
+            let at = s.keep(dir, "exports", "${s.a.data.teams[t].title}.viber-team.json", std.json.encode<Team>(s.a.data.teams[t]))
+            if at == "" { s.tell("It could not be written.") } else { s.tell("Written to $at"); let _ = try ui.desktop.reveal_file(at) }
+        }
+        .LoadTeam => match try ui.desktop.open_files(ui.desktop.OpenFileOptions { allowed_extensions: ["json"] }) {
+            .Ok(.Some(list)) => if list.len() > 0 { s.import(list[0]) }
+            .Ok(.None) => {}
+            .Err(_) => {
+                // Without a dialog, a file at a known place is taken.
+                s.import("$dir/import.json")
+            }
+        }
+        .Seal { what, id, text } => match seal(dir, text) {
+            .Some(x) => {
+                s.sealed(what, id, x)
+                if what == .Code { s.u.secrets.retain({ y => y.0 != id }); s.u.secrets.push((id, text)) }
+            }
+            .None => s.tell("The secret could not be sealed, so it was not kept.")
+        }
+        .Open { path, folder } => if folder { let _ = try ui.desktop.reveal_file(path) } else if !may_open(path) || !open_path(path) { s.tell("It could not be opened.") }
+        .Print { name, text, word } => {
+            let _ = try std.sys.Fs.make_dir_all("$dir/exports")
+            let to = "$dir/exports/${file_name(name)}.${if word { "docx" } else { "pdf" }}"
+            if word {
+                if (try std.sys.Fs.write_atomic(to, word_file(text))) is .Ok(_) { s.tell("Written to $to"); let _ = try ui.desktop.reveal_file(to) } else { s.tell("It could not be written.") }
+                return
+            }
+            let page = s.keep(dir, "pages", "print-${file_name(name)}.html", print_page(name, text))
+            let args = headless(dir)
+            args.push("--no-pdf-header-footer")
+            args.push("--print-to-pdf=$to")
+            args.push(file_url(page))
+            let _ = try std.sys.Fs.remove(to)
+            if !host.send(.Print { path: to }, find_browser(), args, "", s.a.now + 60) { s.tell("A PDF is written by Chrome or Edge, and neither was found.") }
+        }
+        // The loop does these itself.
+        .Quit => {}
+        .Focus(_) => {}
+        .Field => {}
+        .Down => {}
+    }
+}
+
+/// How a browser is run that shows no window. It has a profile of its own, so it is signed in nowhere.
+fn headless(dir: str) -> Vec<str> { ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--user-data-dir=$dir/headless"] }
+
+/// An errand is over.
+fn State.done(mut s: State, x: Done) needs { std.sys.Fs, ui.desktop.Host } {
+    match x.what {
+        .Look { team, agent, path, body } => {
+            let _ = try std.sys.Fs.remove(body)
+            s.a.report(team, agent, match if x.ok { seen(x.out) } else { std.Result<str, str>.Err(if x.err == "" { "The vision model did not answer." } else { x.err.clone() }) } {
+                .Ok(text) => "What the vision model says about `$path`:\n$text"
+                .Err(why) => "The app could not have `$path` looked at: $why"
+            })
+        }
+        .Draw { key, folder } => {
+            let list = drawn(folder)
+            let _ = s.u.sheets.put(key.clone(), if list.is_empty() { ["!"] } else { list })
+        }
+        .Print { path } => if std.sys.Fs.exists(path) catch { _ => false } { s.tell("Written to $path"); let _ = try ui.desktop.reveal_file(path) } else { s.tell("The browser wrote no PDF.") }
+    }
+}
+
+/// The pictures in a folder, in order.
+fn drawn(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let .Ok(list) = try std.sys.Fs.list(folder) else { return out }
+    for x in list { if x.name.ends_with(".png") { out.push("$folder/${x.name}") } }
+    out.sort_by({ x, y => std.text.cmp(x, y) })
+    out
+}
+
+/// Asks the vision model about a picture. Returns why it could not.
+fn State.look(mut s: State, mut host: Host, dir: str, team: i64, agent: str, path: str, ask: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, WinSys } {
+    let x = s.a.data.vision.clone()
+    if !x.is_safe() { return "the vision model's address has to begin with https://." }
+    let .Ok(b) = move try std.sys.Fs.read_regular_bounded(path, 10_485_760) else { return "the file is not there or is over 10 MB." }
+    let key = if x.key == "" { "" } else { match unseal(dir, x.key) { .Some(k) => k, .None => return "the key cannot be opened on this computer. The user has to enter it again." } }
+    let .Some(name) = new_key() else { return "the system gave no random numbers." }
+    let body = s.keep(dir, "tmp", "$name.json", x.question(ask, mime_of(path), std.enc.base64_str(b, .Standard)))
+    let curl = std.sys.which("curl", .BinaryOnly) ?? ""
+    if body == "" || curl == "" { return "curl was not found." }
+    let told = x.call(key, body)
+    if host.send(.Look { team, agent: agent.clone(), path: path.clone(), body }, curl, ["--config", "-"], told, s.a.now + 180) { "" } else { "curl could not be started." }
+}
+
+/// Types something of an account's into the page a browser profile shows.
+fn State.fill(mut s: State, dir: str, team: i64, agent: str, account: i64, what: str, folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Clock, WinSys } {
+    let .Some(t) = s.a.at(team) else { return }
+    for x in s.a.data.teams[t].accounts.clone() {
+        if x.id != account { continue }
+        let text: Option<str> = match what { "login" => .Some(x.login.clone()), "password" => unseal(dir, x.password), _ => match unseal(dir, x.code) { .Some(k) => totp(k, s.a.now), .None => .None } }
+        let said = match text { .Some(w) => fill_in(folder, x.site, what, if what == "code" { w.replace(" ", "") } else { w }), .None => "sealed" }
+        if said == "closed" { let _ = try std.sys.Fs.make_dir_all(folder); let _ = open_browser(folder) }
+        s.a.report(team, agent, match said {
+            "ok" => "The app typed the $what of `${x.name}` into the page."
+            "closed" => "The browser profile was not open. The app opens it now. Go to the sign-in page of ${x.site} and ask again."
+            "page" => "The browser profile shows no page of ${x.site} over https, so nothing was typed."
+            "field" => "The page of ${x.site} has no field for a $what that is in sight. Put the cursor in it and ask again."
+            _ => "What is kept for `${x.name}` cannot be opened on this computer. Open a ticket so that the user enters it again."
+        })
+        if said == "ok" { s.a.event(t, agent, "Had the app sign in", "The $what of ${x.name} was typed into a page of ${x.site}.", false) }
+    }
+}
+
+/// Makes the next picture ready that the screen needs, and says whether anything changed.
+fn State.refresh(mut s: State, mut r: ui.app.Runner<ui.app.Main, Msg>, mut host: Host, dir: str) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.u.logo.w == 0.0 {
+        let .Some(w) = r.take_slot(0) else { return false }
+        s.u.logo = Picture { id: w.sh.upload_image(logo(52), 52, 52), w: 52.0, h: 52.0 }
+        r.restore_slot(0, move w)
+        return true
+    }
+    let .Some(t) = s.t() else { return false }
+    let need: Vec<str> = []
+    if s.u.screen == .Artifacts {
+        let id = s.shown_artifact(t)
+        for x in s.a.data.teams[t].artifacts.clone() {
+            if x.id != id { continue }
+            let file = x.file(s.u.version)
+            if sort_of(file) == .Picture { need.push(file.clone()) }
+            let key = x.sheet(s.u.version)
+            if key == "" { continue }
+            match s.u.sheets.get_cloned(key) {
+                .Some(list) => for p in list { if p != "!" { need.push(p.clone()) } }
+                .None => { if host.busy() == 0 { s.paint(mut host, dir, key, x.name, x.text(s.u.version), file); return true } }
+            }
+        }
+    }
+    if s.u.screen == .Chat {
+        let posts = s.a.data.teams[t].chat.clone()
+        for k in 0..posts.len() { if k + 40 >= posts.len() { for p in posts[k].shown() { need.push(p.clone()) } } }
+    }
+    for path in need {
+        if s.u.pictures.contains(path) { continue }
+        let .Some(w) = r.take_slot(0) else { return false }
+        // Old ones make room for new ones; what is still in sight comes back.
+        if s.u.pictures.len() >= 80 { for p in s.u.pictures.values() { if p.w > 0.0 { w.sh.release_image(p.id) } }; s.u.pictures.clear() }
+        s.u.pictures.put(path.clone(), load_picture(mut w.sh, path))
+        r.restore_slot(0, move w)
+        return true
+    }
+    false
+}
+
+/// Has the pages of a PDF or of a web page drawn, unless they were before.
+fn State.paint(mut s: State, mut host: Host, dir: str, key: str, name: str, text: str, file: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let parts: Vec<str> = key.split("/")
+    let folder = "$dir/sheets/${file_name(parts[parts.len() - 1])}"
+    let old = drawn(folder)
+    if old.len() > 0 { s.u.sheets.put(key.clone(), old); return }
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let (program, args) = ("", Vec.new<str>())
+    if file == "" {
+        let page = s.keep(dir, "pages", "$key-${file_name(name)}", text)
+        program = find_browser()
+        args = headless(dir)
+        args.push("--window-size=900,1200")
+        args.push("--screenshot=$folder/p-1.png")
+        args.push(file_url(page))
+    } else if std.os.target() is .Windows {
+        let script = s.keep(dir, "pages", "pdf.ps1", PDF_SCRIPT)
+        program = std.sys.which("powershell.exe", .BinaryOnly) ?? ""
+        args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.replace("/", "\\"), file.replace("/", "\\"), folder.replace("/", "\\")]
+    } else {
+        program = std.sys.which("pdftoppm", .BinaryOnly) ?? ""
+        args = ["-png", "-r", "110", "-l", "40", file.clone(), "$folder/p"]
+    }
+    let begun = host.send(.Draw { key: key.clone(), folder }, program, args, "", s.a.now + 60)
+    let _ = s.u.sheets.put(key.clone(), if begun { [] } else { ["!"] })
+}
+
+/// A picture of a file, made no bigger than a window can use. One of no width could not be read.
+fn load_picture(mut sh: ui.Window, path: str) -> Picture needs { ui.WindowHost, std.sys.Fs } {
+    let none = Picture { id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+    let .Ok(b) = move try std.sys.Fs.read_regular_bounded(path, 67_108_864) else { return none }
+    let .Ok(x) = move try image.decode(b, image.Caps.default()) else { return none }
+    let most: u32 = 2200
+    if x.w > most || x.h > most {
+        let share = most.to_f32() / std.num.max(x.w, x.h).to_f32()
+        let (w, h) = (std.num.max((x.w.to_f32() * share).to_u32(), 1), std.num.max((x.h.to_f32() * share).to_u32(), 1))
+        let .Ok(y) = move try image.resize(x, w, h) else { return none }
+        x = move y
+    }
+    Picture { id: sh.upload_image(x.pixels, x.w.to_u64(), x.h.to_u64()), w: x.w.to_f32(), h: x.h.to_f32() }
+}
+
+fn State.import(mut s: State, path: str) needs { std.sys.Fs } {
+    let text = match move try std.sys.Fs.read_regular_bounded(path, 268_435_456) { .Ok(b) => b.into_str_lossy(), .Err(_) => "" }
+    if text == "" { s.tell("There is no team file at $path."); return }
+    match s.a.take_team(text) { .Some(id) => { s.pick(id); s.tell("Added, and paused until you resume it.") }, .None => s.tell("That file holds no team.") }
+}

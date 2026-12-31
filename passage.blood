@@ -1,0 +1,120 @@
+/// Text the user can mark by dragging over it, to say something about just that part.
+namespace viber
+
+/// Where a text is that can be marked: the paragraph's own place, the artifact it is of or 0 for
+/// the chat, and how wide it is drawn.
+pub struct Spot { pub place: str, pub of: i64, pub wide: f32 }
+
+/// One line as it is drawn, and whether the paragraph's own line ends with it.
+struct Drawn { text: str, ends: bool }
+
+/// A paragraph as [[para]] draws it, which can be marked. The lines are broken here once something
+/// in it is marked, by the same rule the window breaks them by.
+pub fn passage(mut v: ui.View<Msg>, l: Look, s: State, key: str, spot: Spot, text: str, size: f32, face: u8, ink: ui.Color) {
+    let high = size * 1.5
+    let place = spot.place.clone()
+    let mark = s.u.mark.clone()
+    if mark.place != place {
+        // The same nodes as below, or the drag that begins here would lose the mouse.
+        v.col(key, ui.Box {}) { mut v =>
+            v.col("in", ui.Box {}) { mut v => para(mut v, "t", text, size, face, ink) }
+            v.on_input({ move e => mark_event(place, high, false, move e) })
+        }
+        return
+    }
+    let font = ui.Font.sized(size, face)
+    let lines = break_lines(mut v, text, font, spot.wide)
+    let ((from, a), (to, b)) = mark.ends()
+    let marked = ""
+    v.col(key, ui.Box {}) { mut v =>
+        v.col("in", ui.Box {}) { mut v =>
+            for i in 0..lines.len() {
+                let x = lines[i].text.clone()
+                let k = i.to_i64()
+                let (start, end) = (if k < from { x.len() } else if k == from { at_x(mut v, x, font, a) } else { 0 }, if k > to { 0 } else if k == to { at_x(mut v, x, font, b) } else { x.len() })
+                // A text box leaves out the room above its first line and below its last.
+                let less = (if i == 0 { size * 0.11 } else { 0.0 }) + if i + 1 == lines.len() { size * 0.11 } else { 0.0 }
+                v.row_ix(i, ui.Box { h: .Fixed(high - less), align: .Center }) { mut v =>
+                    if start >= end { put(mut v, "t", x, size, face, ink); return }
+                    if start > 0 { put(mut v, "a", x[..start], size, face, ink) }
+                    v.row("b", ui.Box { w: .Hug, h: .Fill, align: .Center, style: v.style(ui.Style { bg: .Some(l.mark), radius: 2.0 }) }) { mut v => put(mut v, "t", x[start..end], size, face, ink) }
+                    if end < x.len() { put(mut v, "c", x[end..], size, face, ink) }
+                }
+                if start < end { marked.push(x[start..end]); marked.push(if k == to { "" } else if lines[i].ends { "\n" } else { " " }) }
+            }
+        }
+        v.on_input({ move e => mark_event(place, high, mark.live, move e) })
+        if !mark.live && marked.trim() != "" {
+            v.row("do", ui.Box { w: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+                button(mut v, l, "say", if spot.of == 0 { "Reply to this" } else { "Comment on this" }, .Primary, .Quote(spot.of, marked.trim()))
+                button(mut v, l, "copy", "Copy", .Plain, .Copy(marked.trim()))
+                button(mut v, l, "no", "×", .Ghost, .Unmark)
+            }
+        }
+    }
+}
+
+priv fn mark_event(place: str, high: f32, live: bool, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    let line = std.f32.floor(e.y / high).to_i64()
+    match e.kind {
+        .Down { button, .. } => if button == .Left { .Send(.Drag(place.clone(), line, e.x, 0)) } else { .Pass }
+        .Move => if live { .Send(.Drag(place.clone(), line, e.x, 1)) } else { .Pass }
+        .Up { .. } => .Send(.Drag(place.clone(), line, e.x, 2))
+        .Cancel => .Send(.Drag(place.clone(), line, e.x, 2))
+        _ => .Pass
+    }
+}
+
+/// The mark's two ends, the earlier one first.
+pub fn Mark.ends(m: Mark) -> ((i64, f32), (i64, f32)) {
+    let (a, b) = ((m.line, m.x), (m.line2, m.x2))
+    if a.0 < b.0 || a.0 == b.0 && a.1 <= b.1 { (a, b) } else { (b, a) }
+}
+
+/// How far into `x` the point is that is `at` from its start, at the nearest gap between letters.
+fn at_x(mut v: ui.View<Msg>, x: str, font: ui.Font, at: f32) -> u64 {
+    let (last, now) = (0.0f32, 0u64)
+    let i = 0u64
+    while i < x.len() {
+        i += 1
+        while !x.is_char_boundary(i) { i += 1 }
+        let w = v.measure_text(x[..i], font)
+        if (last + w) / 2.0 > at { return now }
+        last = w
+        now = i
+    }
+    x.len()
+}
+
+fn break_lines(mut v: ui.View<Msg>, text: str, font: ui.Font, wide: f32) -> Vec<Drawn> {
+    let out: Vec<Drawn> = []
+    let paras: Vec<str> = text.split("\n")
+    for p in paras {
+        let line = ""
+        let words: Vec<str> = p.split(" ")
+        for k in 0..words.len() {
+            let next = if k == 0 { words[k].clone() } else { "$line ${words[k]}" }
+            if k > 0 && v.measure_text(next, font) > wide { out.push(Drawn { text: line, ends: false }); line = words[k].clone() } else { line = next }
+        }
+        out.push(Drawn { text: line, ends: true })
+    }
+    out
+}
+
+/// The passages picked so far, each with room for what the user has to say about it.
+pub fn quotes(mut v: ui.View<Msg>, l: Look, s: State, of: i64) {
+    for i in 0..s.u.quotes.len() {
+        let q = s.u.quotes[i].clone()
+        if q.of != of { continue }
+        v.col("quote$i", ui.Box { gap: 6.0, style: v.style(ui.Style { bg: .Some(l.surface), border_w: 1.0, border: .Some(l.strong), radius: 10.0, pad: ui.Insets.xy(12.0, 9.0) }) }) { mut v =>
+            v.row("q", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fixed(18.0), style: v.style(ui.Style { bg: .Some(l.accent), radius: 1.5 }) })
+                put(mut v, "t", short(q.text.replace("\n", " "), 80), 12.0, R, l.soft)
+                v.space()
+                button(mut v, l, "x", "×", .Ghost, .Unquote(i))
+            }
+            let st = v.style(ui.Style { bg: .Some(l.subtle), radius: 8.0, border_w: 1.0, border: .Some(l.strong), pad: ui.Insets.xy(10.0, 7.0), color: .Some(if q.note == "" { l.muted } else { l.ink }), caret_ink: .Some(l.ink), font: ui.Font.sized(12.5, R) })
+            v.field("note", "What about it?", q.note, ui.FieldSpec { h: .Fixed(32.0), style: st }, { move x => .Note(i, x) })
+        }
+    }
+}

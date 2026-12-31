@@ -1,0 +1,68 @@
+/// Times as people read them. `zone` is how many seconds local time is ahead of UTC.
+namespace viber
+
+pub const DAY: i64 = 86400
+
+fn local(at: i64, zone: i64, fmt: str) -> str {
+    std.time.format_civil(std.time.at_offset(std.time.Timestamp { ns: at * 1_000_000_000 }, zone), fmt)
+}
+
+pub fn hour_of(at: i64, zone: i64) -> str { local(at, zone, "%H:%M") }
+
+/// The local day as `2026-12-31`.
+pub fn day_of(at: i64, zone: i64) -> str { local(at, zone, "%Y-%m-%d") }
+
+/// `day` as `Thu 31`.
+pub fn day_head(at: i64, zone: i64) -> str { local(at, zone, "%a %d") }
+
+/// Monday noon of the week `at` is in, `weeks` later. Noon keeps a day's clock change harmless.
+pub fn monday(at: i64, zone: i64, weeks: i64) -> i64 {
+    let days = std.i64.div_floor(at + zone, DAY)
+    // 1970-01-01 was a Thursday.
+    let back = std.i64.rem_floor(days + 3, 7)
+    (days - back + weeks * 7) * DAY + DAY / 2 - zone
+}
+
+/// Whether the local day `at` is in is a Saturday or a Sunday.
+pub fn weekend(at: i64, zone: i64) -> bool { std.i64.rem_floor(std.i64.div_floor(at + zone, DAY) + 3, 7) >= 5 }
+
+/// `YYYY-MM-DD HH:MM`, local, or 0 when it is none.
+pub fn read_time(text: str, zone: i64) -> i64 {
+    if text.len() != 16 || !text.is_char_boundary(10) || !is_day(text[0..10]) { return 0 }
+    let b: [u8] = text
+    if b[13] != ':' || (b[10] != ' ' && b[10] != 'T') { return 0 }
+    let (y, mo, d, h, m) = (number(text, 0, 4), number(text, 5, 7), number(text, 8, 10), number(text, 11, 13), number(text, 14, 16))
+    if h > 23 || m > 59 { return 0 }
+    let date = std.time.date(y.to_i32(), std.time.Month(mo.to_u8()), std.time.Day(d.to_u8())) catch { _ => return 0 }
+    std.time.days_from_civil(date) * DAY + h * 3600 + m * 60 - zone
+}
+
+priv fn number(text: str, from: u64, to: u64) -> i64 { std.num.parse_i64(text[from..to]) ?? 99 }
+
+pub fn ago(at: i64, now: i64) -> str {
+    let s = std.num.max(now - at, 0)
+    if s < 60 { "now" } else if s < 3600 { "${s / 60}m ago" } else if s < DAY { "${s / 3600}h ago" } else { "${s / DAY}d ago" }
+}
+
+/// Whether `day` is a date written `YYYY-MM-DD`.
+pub fn is_day(day: str) -> bool {
+    let b: [u8] = day
+    if b.len() != 10 { return false }
+    for i in 0..b.len() {
+        if i == 4 || i == 7 { if b[i] != '-' { return false } } else if !std.text.is_ascii_digit(b[i]) { return false }
+    }
+    let m = std.num.parse_u64(day[5..7]) ?? 0
+    let d = std.num.parse_u64(day[8..10]) ?? 0
+    m >= 1 && m <= 12 && d >= 1 && d <= 31
+}
+
+test "a week starts on its Monday" {
+    let z = 25200i64
+    // Thursday 2026-12-31 21:10 in Hanoi.
+    let now = 1_798_726_200i64
+    assert day_of(now, z) == "2026-12-31" && hour_of(now, z) == "21:10"
+    assert day_of(monday(now, z, 0), z) == "2026-12-28"
+    assert day_of(monday(now, z, 1), z) == "2027-01-04"
+    assert day_of(monday(monday(now, z, 0), z, 0), z) == "2026-12-28"
+    assert is_day("2026-12-31") && !is_day("2026-13-31") && !is_day("31/12/2026")
+}

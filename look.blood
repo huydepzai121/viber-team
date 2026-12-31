@@ -1,0 +1,321 @@
+/// Colours, type and the small pieces every screen is made of.
+namespace viber
+
+@derive(Copy)
+pub struct Look {
+    pub dark: bool
+    pub app: ui.Color
+    pub surface: ui.Color
+    pub subtle: ui.Color
+    pub hover: ui.Color
+    pub canvas: ui.Color
+    pub border: ui.Color
+    pub strong: ui.Color
+    pub ink: ui.Color
+    pub soft: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub accent_soft: ui.Color
+    pub accent_ink: ui.Color
+    pub ok: ui.Color
+    pub ok_soft: ui.Color
+    pub warn: ui.Color
+    pub warn_soft: ui.Color
+    pub bad: ui.Color
+    pub bad_soft: ui.Color
+    pub grid: ui.Color
+    pub mark: ui.Color
+}
+
+// Every colour is opaque: Blood mixes light, not sRGB numbers, so the design's see-through whites
+// would come out far too bright.
+priv fn rgb(r: u8, g: u8, b: u8, a: f32) -> ui.Color { ui.Color.srgb(r, g, b, a) }
+
+pub fn Look.of(dark: bool) -> Look {
+    if dark {
+        Look {
+            dark, app: rgb(12, 12, 18, 1.0), surface: rgb(20, 20, 30, 1.0), subtle: rgb(28, 28, 42, 1.0)
+            hover: rgb(30, 30, 48, 1.0), canvas: rgb(15, 15, 23, 1.0), border: rgb(39, 39, 48, 1.0), strong: rgb(55, 55, 64, 1.0)
+            ink: rgb(244, 244, 250, 1.0), soft: rgb(165, 164, 188, 1.0), muted: rgb(122, 121, 146, 1.0)
+            accent: rgb(124, 124, 255, 1.0), accent_soft: rgb(37, 37, 66, 1.0), accent_ink: rgb(165, 165, 255, 1.0)
+            ok: rgb(52, 211, 153, 1.0), ok_soft: rgb(24, 47, 47, 1.0), warn: rgb(251, 191, 36, 1.0), warn_soft: rgb(52, 44, 31, 1.0)
+            bad: rgb(251, 113, 133, 1.0), bad_soft: rgb(55, 34, 45, 1.0), grid: rgb(41, 41, 75, 1.0), mark: rgb(66, 66, 130, 1.0)
+        }
+    } else {
+        Look {
+            dark, app: rgb(243, 242, 247, 1.0), surface: rgb(255, 255, 255, 1.0), subtle: rgb(238, 237, 245, 1.0)
+            hover: rgb(245, 245, 253, 1.0), canvas: rgb(248, 247, 252, 1.0), border: rgb(235, 235, 237, 1.0), strong: rgb(218, 218, 222, 1.0)
+            ink: rgb(20, 19, 32, 1.0), soft: rgb(83, 82, 104, 1.0), muted: rgb(118, 117, 140, 1.0)
+            accent: rgb(91, 91, 214, 1.0), accent_soft: rgb(236, 236, 250, 1.0), accent_ink: rgb(70, 70, 184, 1.0)
+            ok: rgb(10, 130, 90, 1.0), ok_soft: rgb(226, 243, 238, 1.0), warn: rgb(180, 95, 6, 1.0), warn_soft: rgb(250, 239, 225, 1.0)
+            bad: rgb(225, 29, 72, 1.0), bad_soft: rgb(251, 228, 233, 1.0), grid: rgb(225, 225, 248, 1.0), mark: rgb(205, 205, 250, 1.0)
+        }
+    }
+}
+
+pub const R: u8 = ui.FACE_REGULAR
+pub const M: u8 = ui.FACE_MEDIUM
+pub const B: u8 = ui.FACE_SEMIBOLD
+pub const C: u8 = ui.FACE_MONO
+
+/// The first `n` characters of the first line of `s`.
+pub fn short(s: str, n: u64) -> str {
+    let out = ""
+    let k = 0u64
+    for ch in s.trim().chars() {
+        if ch == '\n' { break }
+        if k == n { out.push("…"); break }
+        out.push_char(ch)
+        k += 1
+    }
+    out
+}
+
+/// One line of text as wide as it is.
+pub fn put(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, c: ui.Color) {
+    v.text(key, s, v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(c) }))
+}
+
+/// Text over as many lines as it needs.
+pub fn para(mut v: ui.View<Msg>, key: str, s: str, size: f32, face: u8, c: ui.Color) {
+    let font = ui.Font { line_height: size * 1.5, ..ui.Font.sized(size, face) }
+    v.text_box(key, s, .Fill, .Hug, v.style(ui.Style { font, color: .Some(c) }))
+}
+
+pub fn pill(mut v: ui.View<Msg>, key: str, s: str, ink: ui.Color, bg: ui.Color) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, style: v.style(ui.Style { bg: .Some(bg), radius: 9.0, pad: ui.Insets.xy(7.0, 2.0) }) }) { mut v => put(mut v, "t", s, 10.5, B, ink) }
+}
+
+pub fn chip(mut v: ui.View<Msg>, l: Look, key: str, s: str) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, style: v.style(ui.Style { bg: .Some(l.subtle), radius: 5.0, border_w: 1.0, border: .Some(l.border), pad: ui.Insets.xy(7.0, 2.0) }) }) { mut v => put(mut v, "t", s, 11.0, C, l.soft) }
+}
+
+pub fn dot(mut v: ui.View<Msg>, key: str, c: ui.Color, halo: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(halo), radius: 6.0 }) }) { mut v =>
+        v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(c), radius: 3.5 }) })
+    }
+}
+
+pub fn status_dot(mut v: ui.View<Msg>, l: Look, key: str, status: str) {
+    match status {
+        "working" => dot(mut v, key, l.ok, l.ok_soft)
+        "paused" => dot(mut v, key, l.warn, l.warn_soft)
+        "broken" => dot(mut v, key, l.bad, l.bad_soft)
+        _ => dot(mut v, key, l.muted, ui.Color.clear())
+    }
+}
+
+pub fn status_pill(mut v: ui.View<Msg>, l: Look, key: str, status: str) {
+    match status {
+        "working" | "Active" | "resolved" => pill(mut v, key, status, l.ok, l.ok_soft)
+        "broken" | "blocking" => pill(mut v, key, status, l.bad, l.bad_soft)
+        "idle" => pill(mut v, key, status, l.muted, l.subtle)
+        _ => pill(mut v, key, status, l.warn, l.warn_soft)
+    }
+}
+
+/// How much a button calls for being pressed.
+@derive(Copy, Eq)
+pub enum Press { Plain, Primary, Danger, Ghost }
+
+pub fn button(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: Press, move msg: Msg) {
+    let base = ui.Style { font: ui.Font.sized(12.0, M), radius: 7.0, pad: ui.Insets.xy(11.0, 6.0) }
+    let st = match kind {
+        .Primary => ui.Style { bg: .Some(l.accent), color: .Some(rgb(255, 255, 255, 1.0)), gradient: .Some(ui.Gradient { from: rgb(91, 91, 214, 1.0), to: rgb(124, 58, 237, 1.0) }), hover_opacity: .Some(0.9), ..base }
+        .Danger => ui.Style { bg: .Some(l.bad_soft), color: .Some(l.bad), hover_opacity: .Some(0.85), ..base }
+        .Ghost => ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.soft), hover_bg: .Some(l.hover), ..base }
+        .Plain => ui.Style { bg: .Some(l.surface), hover_bg: .Some(l.subtle), color: .Some(l.ink), border_w: 1.0, border: .Some(l.strong), ..base }
+    }
+    v.button_styled(key, label, v.style(st), move msg)
+}
+
+pub fn card_style(l: Look) -> ui.Style {
+    ui.Style { bg: .Some(l.surface), radius: 12.0, border_w: 1.0, border: .Some(l.border), pad: ui.Insets.xy(15.0, 13.0), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: if l.dark { 0.25 } else { 0.05 } }
+}
+
+pub fn card(mut v: ui.View<Msg>, l: Look, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 6.0, style: v.style(card_style(l)) }, body)
+}
+
+/// A labelled field the user types one line into; `at` says which of the app's fields it is.
+pub fn input(mut v: ui.View<Msg>, l: Look, s: Ui, key: str, hint: str, at: u64) {
+    let st = v.style(ui.Style { bg: .Some(l.subtle), radius: 8.0, border_w: 1.0, border: .Some(l.strong), pad: ui.Insets.xy(10.0, 7.0), color: .Some(if s.f[at] == "" { l.muted } else { l.ink }), caret_ink: .Some(l.ink), font: ui.Font.sized(12.5, R) })
+    v.field(key, hint, s.f[at], ui.FieldSpec { h: .Fixed(32.0), style: st }, { move x => .Set(at, x) })
+}
+
+pub fn rule(mut v: ui.View<Msg>, l: Look, key: str) {
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.border) }) })
+}
+
+/// A picture no wider than `wide` and no higher than `high`, or what is to be said while there is none.
+pub fn picture(mut v: ui.View<Msg>, l: Look, s: Ui, key: str, path: str, wide: f32, high: f32) {
+    match s.pictures.get_cloned(path) {
+        .Some(p) => if p.w == 0.0 { put(mut v, key, "This picture cannot be shown: ${short(path, 60)}", 11.5, R, l.muted) } else {
+            let share = std.num.min<f32>(1.0, std.num.min<f32>(wide / p.w, high / p.h))
+            v.image_styled(key, ui.Size { w: p.w * share, h: p.h * share }, p.id, v.style(ui.Style { radius: 6.0 }))
+        }
+        .None => put(mut v, key, "Loading the picture…", 11.5, R, l.muted)
+    }
+}
+
+/// A page that scrolls, with its heading and what can be done there.
+pub fn page(mut v: ui.View<Msg>, l: Look, title: str, action: Option<(str, Msg)>, body: |mut ui.View<Msg>| -> ()) {
+    v.scroll("page", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(22.0, 18.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            put(mut v, "h", title, 15.0, B, l.ink)
+            v.space()
+            if action is .Some((label, msg)) { button(mut v, l, "act", label, .Plain, msg.clone()) }
+        }
+        v.col("body", ui.Box { gap: 10.0 }, body)
+    }
+}
+
+/// A line for an empty screen that says what will be here.
+pub fn nothing(mut v: ui.View<Msg>, l: Look, s: str) { para(mut v, "none", s, 12.5, R, l.muted) }
+
+/// A text somebody writes over several lines, with what an input method is still composing.
+pub struct Area {
+    pub text: str = ""
+    pub caret: u64 = 0
+    pub draft: str = ""
+    pub on: bool = false
+    /// Whether all of it is marked, so that the next key replaces it.
+    pub all: bool = false
+}
+
+pub enum Edit { Type(str), Draft(str), Back, Del, Left, Right, Home, End, All, Focus, Blur }
+
+pub fn Area.set(mut a: Area, s: str) { a.text = s.clone(); a.caret = s.len(); a.all = false; a.draft = "" }
+
+pub fn Area.edit(mut a: Area, e: Edit) {
+    let had = a.all
+    a.all = false
+    match e {
+        .Type(s) => {
+            if had { a.text = ""; a.caret = 0 }
+            a.text = "${a.text[..a.caret]}$s${a.text[a.caret..]}"
+            a.caret += s.len()
+            a.draft = ""
+        }
+        .Draft(s) => { a.draft = s.clone(); a.all = had }
+        .Back => if had { a.set("") } else if a.caret > 0 {
+            let to = a.before()
+            a.text = "${a.text[..to]}${a.text[a.caret..]}"
+            a.caret = to
+        }
+        .Del => if had { a.set("") } else if a.caret < a.text.len() {
+            let to = a.after()
+            a.text = "${a.text[..a.caret]}${a.text[to..]}"
+        }
+        .Left => a.caret = a.before()
+        .Right => a.caret = a.after()
+        .Home => { while a.caret > 0 && !a.text[..a.caret].ends_with("\n") { a.caret = a.before() } }
+        .End => { while a.caret < a.text.len() && !a.text[a.caret..].starts_with("\n") { a.caret = a.after() } }
+        .All => a.all = a.text != ""
+        .Focus => { a.on = true; a.all = had }
+        .Blur => { a.on = false; a.draft = "" }
+    }
+}
+
+priv fn Area.before(a: Area) -> u64 {
+    if a.caret == 0 { return 0 }
+    let i = a.caret - 1
+    while !a.text.is_char_boundary(i) { i -= 1 }
+    i
+}
+
+priv fn Area.after(a: Area) -> u64 {
+    if a.caret >= a.text.len() { return a.text.len() }
+    let i = a.caret + 1
+    while !a.text.is_char_boundary(i) { i += 1 }
+    i
+}
+
+/// Which text of the app an [[Area]] is.
+@derive(Copy, Eq)
+pub enum Pad { Chat, Prompt, Playbook }
+
+/// Where the user writes several lines. Enter sends it, and Shift with Enter begins a new line,
+/// but in the playbook, which is saved with its button.
+pub fn area(mut v: ui.View<Msg>, l: Look, a: Area, which: Pad, hint: str, tall: f32) {
+    let shown = if a.on { "${a.text[..a.caret]}${a.draft}|${a.text[a.caret..]}" } else { a.text.clone() }
+    // The box around the scrolling part takes the input: a scrolling part cannot.
+    v.col("area", ui.Box { h: .Fixed(tall), style: v.style(ui.Style { bg: if a.all { .Some(l.accent_soft) } else { .None }, radius: 4.0 }) }) { mut v =>
+        v.scroll("in", ui.Box { h: .Fill }) { mut v =>
+            let font = ui.Font { line_height: 19.5, ..ui.Font.sized(13.0, R) }
+            let empty = a.text == "" && !a.on
+            v.text_box("t", if empty { hint } else { shown }, .Fill, .Hug, v.style(ui.Style { font, color: .Some(if empty { l.muted } else { l.ink }) }))
+        }
+    }
+    v.describe_label(hint)
+    v.on_input({ move e => area_event(which, move e) })
+}
+
+priv fn area_event(which: Pad, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    let ctrl = e.mods.ctrl || e.mods.cmd
+    match move e.kind {
+        .Focus => .Send(.Edit(which, .Focus))
+        .Blur => .Send(.Edit(which, .Blur))
+        .Down { .. } => .Take
+        .Text { text } => .Send(.Edit(which, .Type(text)))
+        .Composing { text, .. } => .Send(.Edit(which, .Draft(text)))
+        .Key { key, .. } => match key {
+            .Enter => if e.mods.shift || which == .Playbook { .Send(.Edit(which, .Type("\n"))) } else { .Send(.Send(which)) }
+            .Space => if ctrl { .Pass } else { .Send(.Edit(which, .Type(" "))) }
+            .Backspace => .Send(.Edit(which, .Back))
+            .Delete => .Send(.Edit(which, .Del))
+            .Left => .Send(.Edit(which, .Left))
+            .Right => .Send(.Edit(which, .Right))
+            .Home => .Send(.Edit(which, .Home))
+            .End => .Send(.Edit(which, .End))
+            .Char { ch } => if ctrl && (ch == 'v' || ch == 'V') { .Send(.Paste(which)) } else if ctrl && (ch == 'a' || ch == 'A') { .Send(.Edit(which, .All)) } else { .Pass }
+            _ => .Pass
+        }
+        _ => .Pass
+    }
+}
+
+/// How far a point is from the line between two others.
+fn from_line(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let t = std.num.max<f32>(0.0, std.num.min<f32>(1.0, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)))
+    let (ex, ey) = (x - x0 - t * dx, y - y0 - t * dy)
+    std.f32.sqrt(ex * ex + ey * ey)
+}
+
+/// How much of a pixel lies inside an edge that is `far` pixels away from its middle.
+fn part(far: f32) -> f32 { std.num.max<f32>(0.0, std.num.min<f32>(1.0, 0.5 - far)) }
+
+/// The colour `t` of the way through three, the second of them half way.
+fn blend(t: f32, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32)) -> (f32, f32, f32) {
+    let t = std.num.max<f32>(0.0, std.num.min<f32>(1.0, t)) * 2.0
+    if t < 1.0 { laid(a, b, t) } else { laid(b, c, t - 1.0) }
+}
+
+/// `b` laid over `a` with that much cover.
+fn laid(a: (f32, f32, f32), b: (f32, f32, f32), cover: f32) -> (f32, f32, f32) { (a.0 + (b.0 - a.0) * cover, a.1 + (b.1 - a.1) * cover, a.2 + (b.2 - a.2) * cover) }
+
+/// The app's mark, `n` pixels wide and high, as `docs/logo.svg` has it: a violet band over an orange one, in a V.
+pub fn logo(n: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let scale = n.to_f32() / 100.0
+    for j in 0..n {
+        for i in 0..n {
+            let (x, y) = ((i.to_f32() + 0.5) / scale, (j.to_f32() + 0.5) / scale)
+            let (dx, dy) = (std.num.max<f32>(std.f32.abs(x - 50.0) - 27.0, 0.0), std.num.max<f32>(std.f32.abs(y - 50.0) - 27.0, 0.0))
+            let tile = part((std.f32.sqrt(dx * dx + dy * dy) - 23.0) * scale)
+            let left = part((from_line(x, y, 27.5, 29.0, 50.0, 70.5) - 11.0) * scale)
+            let right = part((from_line(x, y, 72.5, 29.0, 50.0, 70.5) - 11.0) * scale)
+            let c = blend((x + y) / 200.0, (59.0, 42.0, 148.0), (40.5, 28.0, 105.5), (22.0, 14.0, 63.0))
+            let glow = std.num.max<f32>(0.0, 1.0 - std.f32.sqrt((x - 50.0) * (x - 50.0) + (y - 18.0) * (y - 18.0)) / 70.0)
+            c = laid(c, (122.0, 92.0, 255.0), 0.55 * glow)
+            // The upper band throws a soft shadow on the lower one only.
+            let near = std.num.max<f32>(0.0, std.num.min<f32>(1.0, (17.0 - from_line(x, y, 30.5, 29.5, 54.0, 71.5)) / 12.0))
+            let band = blend(((73.0 - x) * 25.0 + (y - 24.0) * 50.0) / 3125.0, (255.0, 192.0, 138.0), (255.0, 138.0, 92.0), (242.0, 85.0, 122.0))
+            c = laid(c, laid(band, (59.0, 10.0, 58.0), 0.55 * near * near * (3.0 - 2.0 * near)), right)
+            c = laid(c, blend(((x - 27.0) * 25.0 + (y - 24.0) * 50.0) / 3125.0, (185.0, 174.0, 255.0), (139.0, 124.0, 255.0), (106.0, 85.0, 245.0)), left)
+            for v in [c.0, c.1, c.2, tile * 255.0] { out.push_byte((v + 0.5).to_u8()) }
+        }
+    }
+    out
+}

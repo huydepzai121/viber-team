@@ -1,0 +1,488 @@
+/// What touches the computer: the coding agents' processes, webhooks, files the user or an agent
+/// names. It never waits; `Host.poll` is called again and again.
+namespace viber
+
+/// The longest webhook call read, and the longest artifact.
+priv const CALL_BYTES: u64 = 65536
+priv const ARTIFACT_BYTES: u64 = 1_048_576
+priv const FILE_BYTES: u64 = 209_715_200
+
+/// A turn that is running.
+struct Job {
+    team: i64
+    agent: str
+    child: std.sys.IoChild
+    /// What is left of the prompt to write.
+    prompt: std.bytes.Bytes
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+    /// Whether it speaks the Agent Client Protocol, and the turn's side of that.
+    speaks: bool
+    talk: Talk
+}
+
+/// A process whose turn is over, with a moment to put its things away.
+struct Leaving { child: std.sys.IoChild, until: i64 }
+
+/// A program the app runs for itself, and what is to be done once it ends.
+struct Errand { what: Chore, child: std.sys.IoChild, input: std.bytes.Bytes, out: std.bytes.Bytes, err: std.bytes.Bytes, until: i64 }
+
+pub enum Chore {
+    /// The vision model looks at a picture; `body` is the file its question is in.
+    Look { team: i64, agent: str, path: str, body: str }
+    /// Pages are drawn into the pictures of a folder.
+    Draw { key: str, folder: str }
+    /// An artifact is written as a PDF.
+    Print { path: str }
+}
+
+/// How an errand ended: what it was for, whether it went well, and what the program said.
+pub struct Done { pub what: Chore, pub ok: bool, pub out: str, pub err: str }
+
+struct Call { fd: std.os.Fd, got: std.bytes.Bytes, since: i64 }
+
+pub struct Host {
+    priv jobs: Vec<Job>
+    priv leaving: Vec<Leaving>
+    priv errands: Vec<Errand>
+    priv calls: Vec<Call>
+    /// The port webhooks are heard on, if one could be opened.
+    priv ears: Vec<std.os.Fd>
+    /// A script that stands in for the coding agents, for tests and the demonstration.
+    pub fake: str
+    pub skills_dir: str
+}
+
+pub fn Host.new() -> Host {
+    Host { jobs: Vec.new_linear<Job>(), leaving: Vec.new_linear<Leaving>(), errands: Vec.new_linear<Errand>(), calls: Vec.new_linear<Call>(), ears: Vec.new_linear<std.os.Fd>(), fake: "", skills_dir: "" }
+}
+
+pub fn Host.running(h: Host) -> u64 { h.jobs.len_linear() }
+
+/// Opens the port for webhooks: the same one as last time if it is free. Returns it, or 0.
+pub fn Host.listen(mut h: Host, last: i64) -> i64 needs { std.sys.Net } {
+    let want = if last > 1023 && last < 65536 { last.to_u16() } else { 4812u16 }
+    for port in [want, 0u16] {
+        let .Ok(fd) = move try std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 16 }) else { continue }
+        let _ = try std.sys.Net.set_nonblocking(fd, true)
+        let at = std.sys.Net.local_port(fd) catch { _ => 0u16 }
+        h.ears.push_linear(move fd)
+        return at.to_i64()
+    }
+    0
+}
+
+/// Only what a model's or a session's name is made of, so that neither can become an option or a
+/// piece of a shell's script.
+fn safe(s: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(s) {
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == ':' || b == '/' || b == '[' || b == ']' { out.push_byte(b) }
+    }
+    // An option would begin with a dash.
+    if out.starts_with("-") { "" } else { out }
+}
+
+/// The command line of one turn. The prompt goes to its standard input.
+pub fn turn_args(engine: str, model: str, effort: str, session: str, permission: str, skills_dir: str) -> Vec<str> {
+    let (m, e, s) = (safe(model), safe(effort), safe(session))
+    let own = m == "opus" || m == "sonnet" || m == "haiku" || m.starts_with("claude")
+    if engine == "codex" {
+        let a: Vec<str> = ["exec", "--json", "--skip-git-repo-check"]
+        if permission == "bypassPermissions" { a.push("--dangerously-bypass-approvals-and-sandbox") } else { a.push("-s"); a.push("workspace-write") }
+        // Claude's models mean nothing to Codex, which then takes its own default.
+        if m != "" && !own { a.push("-m"); a.push(m) }
+        if e != "" { a.push("--effort"); a.push(if e == "max" { "high" } else { e }) }
+        if s != "" { a.push("resume"); a.push(s) }
+        a.push("-")
+        return a
+    }
+    let a: Vec<str> = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", if permission == "bypassPermissions" { permission.clone() } else { "acceptEdits" }]
+    if m != "" { a.push("--model"); a.push(m) }
+    if e != "" { a.push("--effort"); a.push(e) }
+    if s != "" { a.push("--resume"); a.push(s) }
+    if skills_dir != "" { a.push("--add-dir"); a.push(skills_dir.clone()) }
+    a
+}
+
+/// The command that runs `program`. A `.cmd` file, as npm makes them on Windows, needs a shell.
+fn command_of(program: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let low = program.lower()
+    if low.ends_with(".cmd") || low.ends_with(".bat") {
+        let line = "\"$program\""
+        for x in args { line.push(" \"${x.replace("\"", "").replace("%", "")}\"") }
+        return std.sys.shell_command(line)
+    }
+    let c = std.sys.command(program)
+    for x in args { c.args.push(x.clone()) }
+    c
+}
+
+/// This program's environment with `KEY=value` lines in place of what it has under those keys.
+fn environment(own: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let (k, x) = (std.text.from_utf8_lossy(e.key.view_of()), std.text.from_utf8_lossy(e.value.view_of()))
+        let mine = false
+        for o in own { if o.lower().starts_with("${k.lower()}=") { mine = true } }
+        if !mine { out.push("$k=$x") }
+    }
+    for o in own { out.push(o.clone()) }
+    out
+}
+
+/// The command line's words, where quotes keep words together.
+pub fn split_args(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    let (inside, any) = (false, false)
+    for ch in s.chars() {
+        if ch == '"' { inside = !inside; any = true; continue }
+        if ch == ' ' && !inside { if any { out.push(std.mem.take(mut now)) }; any = false; continue }
+        any = true
+        now.push_char(ch)
+    }
+    if any { out.push(now) }
+    out
+}
+
+/// Which coding agents this computer has.
+pub fn find_makers() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    for k in kinds() { if k.program != "" && find_program(k.program) != "" { out.push(k.id.clone()) } }
+    out
+}
+
+/// Finds a coding agent's program, also where its installer puts it outside `PATH`.
+fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which(name, .BinaryOnly) is .Some(p) { return p }
+    if std.sys.which(name, .AllowScripts) is .Some(p) { return p }
+    let home = std.sys.home_dir() ?? ""
+    for tail in ["/.local/bin/$name", "/.local/bin/$name.exe", "/AppData/Roaming/npm/$name.cmd", "/AppData/Local/$name/bin/$name.exe", "/.bun/bin/$name", "/.bun/bin/$name.exe", "/.opencode/bin/$name"] {
+        let p = "$home$tail"
+        if std.sys.Fs.exists(p) catch { _ => false } { return p }
+    }
+    ""
+}
+
+/// Starts a turn. Returns why it could not, or nothing. `env` is the profile's environment, open.
+pub fn Host.start(mut h: Host, move run: Run, env: str, permission: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let p = run.maker.clone()
+    let kind = kind_of(p.kind)
+    if !(std.sys.Fs.exists(run.folder) catch { _ => false }) { return "The project folder ${run.folder} is not there. Change it in Team Settings." }
+    let wanted = if p.program != "" { p.program.clone() } else { kind.program.clone() }
+    let program = if h.fake != "" { h.fake.clone() } else { find_program(wanted) }
+    // A profile may name a program by its whole path.
+    if program == "" && wanted != "" && (std.sys.Fs.exists(wanted) catch { _ => false }) { program = wanted.clone() }
+    if program == "" { return "${kind.name} was not found${if wanted == "" { "" } else { " as `$wanted`" }}. Install it and sign in, then start this agent over." }
+    let free = permission == "bypassPermissions"
+    let args: Vec<str> = []
+    let own: Vec<str> = env.replace("\r", "").split("\n")
+    own.retain({ x => x.trim() != "" && x.contains("=") })
+    if p.home != "" && kind.home != "" { if kind.home.starts_with("-") { args.push(kind.home.clone()); args.push(p.home.clone()) } else { own.push("${kind.home}=${p.home}") } }
+    if kind.is_acp() {
+        for x in split_args(if p.args == "" { kind.args } else { p.args }) { args.push(x.clone()) }
+        if free && kind.free != "" { args.push(kind.free.clone()) }
+    } else {
+        for x in split_args(p.args) { args.push(x.clone()) }
+        for x in turn_args(kind.id, p.model, p.effort, run.session, permission, h.skills_dir) { args.push(x.clone()) }
+    }
+    let c = command_of(program, args)
+    c.cwd = run.folder.clone()
+    if own.len() > 0 { c.env = .Some(environment(own)) }
+    let child = match move try std.sys.spawn_io(c, std.sys.SpawnOptions.piped()) {
+        .Ok(x) => move x
+        .Err(e) => return "$program could not be started: ${e.kind.message()}"
+    }
+    let left = std.bytes.Bytes.new()
+    let talk = Talk {}
+    if kind.is_acp() {
+        talk = Talk { folder: run.folder.clone(), session: run.session.clone(), prompt: run.prompt.clone(), first: run.first.clone(), model: p.model.clone(), effort: p.effort.clone(), free }
+        talk.begin()
+    } else { left.push_str(run.prompt) }
+    h.jobs.push_linear(Job { team: run.team, agent: run.agent.clone(), child: move child, prompt: move left, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), speaks: kind.is_acp(), talk: move talk })
+    ""
+}
+
+/// Ends the turn of an agent, if it is in one.
+pub fn Host.halt(mut h: Host, team: i64, agent: str) needs { std.sys.Process } {
+    let kept = Vec.new_linear<Job>()
+    while h.jobs.len_linear() > 0 {
+        let .Ok(j) = move try h.jobs.pop_linear() else { break }
+        if j.team == team && j.agent == agent { let Job { child, .. } = move j; child.abort() } else { kept.push_linear(move j) }
+    }
+    while kept.len_linear() > 0 { let .Ok(j) = move try kept.pop_linear() else { break }; h.jobs.push_linear(move j) }
+    end_jobs(move kept)
+}
+
+priv fn end_jobs(move jobs: Vec<Job>) needs { std.sys.Process } {
+    Vec.drain_with<Job>(move jobs, { move j: Job => let Job { child, .. } = move j; child.abort() })
+}
+
+priv fn end_leaving(move list: Vec<Leaving>) needs { std.sys.Process } {
+    Vec.drain_with<Leaving>(move list, { move x: Leaving => let Leaving { child, .. } = move x; child.abort() })
+}
+
+priv fn end_errands(move list: Vec<Errand>) needs { std.sys.Process } {
+    Vec.drain_with<Errand>(move list, { move x: Errand => let Errand { child, .. } = move x; child.abort() })
+}
+
+/// Runs a program for the app, with `input` to read. Whether it could be started.
+pub fn Host.send(mut h: Host, move what: Chore, program: str, args: Vec<str>, input: str, until: i64) -> bool needs { std.sys.Process } {
+    if program == "" { return false }
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let .Ok(child) = move try std.sys.spawn_io(c, std.sys.SpawnOptions.piped()) else { return false }
+    let given = std.bytes.Bytes.new()
+    given.push_str(input)
+    if input == "" { child.close_stdin() }
+    h.errands.push_linear(Errand { what: move what, child: move child, input: move given, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), until })
+    true
+}
+
+/// The errands that ended since the last time.
+pub fn Host.back(mut h: Host, now: i64) -> Vec<Done> needs { std.sys.Process } {
+    let out: Vec<Done> = []
+    let kept = Vec.new_linear<Errand>()
+    while h.errands.len_linear() > 0 {
+        let .Ok(x) = move try h.errands.pop_linear() else { break }
+        if x.input.len() > 0 {
+            match try x.child.write_some(x.input.view_of()) {
+                .Ok(n) => { x.input.consume(n); if x.input.len() == 0 { x.child.close_stdin() } }
+                .Err(e) => if !(e.kind is .WouldBlock) && !(e.kind is .TimedOut) { x.input.clear(); x.child.close_stdin() }
+            }
+        }
+        let over = now > x.until
+        for _ in 0..64u64 { match try x.child.read_stdout_within(mut x.out, 0) { .Ok(n) => if n == 0 { over = true; break }, .Err(e) => { if !(e.kind is .TimedOut) && !(e.kind is .WouldBlock) { over = true }; break } } }
+        for _ in 0..16u64 { match try x.child.read_stderr_within(mut x.err, 0) { .Ok(n) => if n == 0 { break }, .Err(_) => break } }
+        if !over && x.out.len() < 16_777_216 { kept.push_linear(move x); continue }
+        // Its output is closed, so it is about to end.
+        let ok = match try x.child.wait_within(300_000_000) { .Ok(.Some(.Code { code })) => code == 0, _ => false }
+        let Errand { what, child, out: said, err, .. } = move x
+        child.abort()
+        out.push(Done { what: move what, ok, out: std.text.from_utf8_lossy(said.view_of()), err: std.text.from_utf8_lossy(err.view_of()).trim() })
+    }
+    while kept.len_linear() > 0 { let .Ok(x) = move try kept.pop_linear() else { break }; h.errands.push_linear(move x) }
+    end_errands(move kept)
+    out
+}
+
+/// How many errands run.
+pub fn Host.busy(h: Host) -> u64 { h.errands.len_linear() }
+
+/// Lets go of processes that ended, and ends those that take too long over it.
+fn Host.sweep(mut h: Host, now: i64) needs { std.sys.Process } {
+    let kept = Vec.new_linear<Leaving>()
+    while h.leaving.len_linear() > 0 {
+        let .Ok(x) = move try h.leaving.pop_linear() else { break }
+        let gone = match try x.child.try_wait() { .Ok(.None) => now > x.until, _ => true }
+        if gone { let Leaving { child, .. } = move x; child.abort() } else { kept.push_linear(move x) }
+    }
+    while kept.len_linear() > 0 { let .Ok(x) = move try kept.pop_linear() else { break }; h.leaving.push_linear(move x) }
+    end_leaving(move kept)
+}
+
+/// Ends everything that runs, as the app closes.
+pub fn Host.close(move h: Host) needs { std.sys.Process, std.sys.Net } {
+    let Host { jobs, leaving, errands, calls, ears, .. } = move h
+    end_errands(move errands)
+    end_jobs(move jobs)
+    end_leaving(move leaving)
+    Vec.drain_with<Call>(move calls, { move c: Call => let Call { fd, .. } = move c; std.sys.Net.close_quiet(move fd) })
+    Vec.drain_with<std.os.Fd>(move ears, { move f: std.os.Fd => std.sys.Net.close_quiet(move f) })
+}
+
+/// Reads what the agents said since the last time and tells the engine. Whether there was any.
+pub fn Host.poll(mut h: Host, mut a: App) -> bool needs { std.sys.Process, std.sys.Net } {
+    let news = false
+    let kept = Vec.new_linear<Job>()
+    while h.jobs.len_linear() > 0 {
+        let .Ok(j) = move try h.jobs.pop_linear() else { break }
+        let (over, said) = j.poll(mut a)
+        news = news || said || over
+        if over { let Job { child, .. } = move j; child.close_stdin(); h.leaving.push_linear(Leaving { child: move child, until: a.now + 4 }) } else { kept.push_linear(move j) }
+    }
+    while kept.len_linear() > 0 { let .Ok(j) = move try kept.pop_linear() else { break }; h.jobs.push_linear(move j) }
+    end_jobs(move kept)
+    h.sweep(a.now)
+    h.hear(mut a) || news
+}
+
+/// Whether the turn is over, and whether the agent said anything.
+fn Job.poll(mut j: Job, mut a: App) -> (bool, bool) needs { std.sys.Process } {
+    // An agent of the protocol is written to as long as the turn goes on.
+    if j.talk.out != "" { j.prompt.push_str(j.talk.out); j.talk.out = "" }
+    if j.prompt.len() > 0 {
+        match try j.child.write_some(j.prompt.view_of()) {
+            .Ok(n) => { j.prompt.consume(n); if j.prompt.len() == 0 && !j.speaks { j.child.close_stdin() } }
+            .Err(e) => if !(e.kind is .WouldBlock) && !(e.kind is .TimedOut) { j.prompt.clear(); j.child.close_stdin() }
+        }
+    }
+    let said = false
+    let ended = false
+    // Enough for a burst, and an end to it, so that one loud agent does not hold up the window.
+    for _ in 0..64u64 {
+        match try j.child.read_stdout_within(mut j.out, 0) {
+            .Ok(n) => if n == 0 { ended = true; break }
+            .Err(e) => { if !(e.kind is .TimedOut) && !(e.kind is .WouldBlock) { ended = true }; break }
+        }
+    }
+    let from = 0u64
+    let i = 0u64
+    let lines: Vec<str> = []
+    while i < j.out.len() {
+        if j.out.byte(i) == 10u8 { lines.push(std.text.from_utf8_lossy(j.out.view_range(from, i))); from = i + 1 }
+        i += 1
+    }
+    j.out.consume(from)
+    if ended && j.out.len() > 0 { lines.push(std.text.from_utf8_lossy(j.out.view_of())) }
+    for line in lines {
+        said = true
+        let heard: Vec<Heard> = []
+        if j.speaks { for x in move j.talk.line(line) { heard.push(a.told(j.team, j.agent, move x)) } } else { heard.push(a.heard(j.team, j.agent, line)) }
+        for x in move heard {
+            match move x {
+                .More => {}
+                .Done { reply } => { a.finish(j.team, j.agent, reply, ""); return (true, true) }
+                .Broke { why } => { a.finish(j.team, j.agent, "", why); return (true, true) }
+            }
+        }
+    }
+    if j.err.len() < 65536 { let _ = try j.child.read_stderr_within(mut j.err, 0) }
+    if ended {
+        let all = std.text.from_utf8_lossy(j.err.view_of())
+        let why = all.trim().clone()
+        // The end of it is where a program says what went wrong.
+        if why.len() > 600 { let at = why.len() - 600; while !why.is_char_boundary(at) { at += 1 }; why = why[at..].clone() }
+        a.finish(j.team, j.agent, "", if why == "" { "The coding agent ended without an answer." } else { why.clone() })
+    }
+    (ended, said)
+}
+
+/// Takes webhook calls: `POST /hooks/<key>` from this computer.
+fn Host.hear(mut h: Host, mut a: App) -> bool needs { std.sys.Net } {
+    let news = false
+    for ear in h.ears {
+        while h.calls.len_linear() < 16 {
+            let .Ok(fd) = move try std.sys.Net.accept_nonblocking(ear) else { break }
+            let _ = try std.sys.Net.set_nonblocking(fd, true)
+            h.calls.push_linear(Call { fd: move fd, got: std.bytes.Bytes.new(), since: a.now })
+        }
+    }
+    let kept = Vec.new_linear<Call>()
+    while h.calls.len_linear() > 0 {
+        let .Ok(c) = move try h.calls.pop_linear() else { break }
+        let gone = a.now - c.since > 10
+        while c.got.len() <= CALL_BYTES {
+            match try std.sys.Net.recv_upto(c.fd, mut c.got, 8192) {
+                .Ok(n) => if n == 0 { gone = true; break }
+                .Err(e) => { if !(e.kind is .WouldBlock) { gone = true }; break }
+            }
+        }
+        let text = std.text.from_utf8_lossy(c.got.view_of())
+        let status = read_call(text, c.got.len(), mut a)
+        if status != "" {
+            news = true
+            let body = "HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            let _ = try std.sys.Net.send(c.fd, body)
+        }
+        if status != "" || gone { let Call { fd, .. } = move c; std.sys.Net.close_quiet(move fd) } else { kept.push_linear(move c) }
+    }
+    while kept.len_linear() > 0 { let .Ok(c) = move try kept.pop_linear() else { break }; h.calls.push_linear(move c) }
+    Vec.drain_with<Call>(move kept, { move c: Call => let Call { fd, .. } = move c; std.sys.Net.close_quiet(move fd) })
+    news
+}
+
+/// The answer to a call, or nothing while the rest of it is still to come.
+pub fn read_call(text: str, size: u64, mut a: App) -> str {
+    if size > CALL_BYTES { return "413 Content Too Large" }
+    let .Ok(end) = try text.find("\r\n\r\n") else { return "" }
+    let head: str = text[..end].clone()
+    let lines: Vec<str> = head.split("\r\n")
+    let first: Vec<str> = lines[0].split(" ")
+    if first.len() != 3 || !first[1].starts_with("/hooks/") { return "404 Not Found" }
+    if first[0] != "POST" { return "405 Method Not Allowed" }
+    let want = 0u64
+    for l in lines {
+        let low = l.lower()
+        if low.starts_with("content-length:") { want = std.num.parse_u64(low[15..].trim()) ?? CALL_BYTES + 1 }
+        if low.starts_with("transfer-encoding:") { return "411 Length Required" }
+    }
+    if want > CALL_BYTES { return "413 Content Too Large" }
+    let body = text[end + 4..]
+    if size < end + 4 + want { return "" }
+    if a.called(first[1][7..], body) { "202 Accepted" } else { "404 Not Found" }
+}
+
+/// The app's own copy of a file an agent shows, or nothing for one that is not there or too big.
+pub fn copy_file(path: str, dir: str) -> str needs { std.sys.Fs, std.sys.Random } {
+    let .Ok(b) = move try std.sys.Fs.read_regular_bounded(path, FILE_BYTES) else { return "" }
+    let .Ok(key) = move try std.sys.Random.bytes(6) else { return "" }
+    let parts: Vec<str> = path.replace("\\", "/").split("/")
+    let _ = try std.sys.Fs.make_dir_all("$dir/files")
+    let to = "$dir/files/${std.enc.hex_str(key)}-${file_name(parts[parts.len() - 1])}"
+    if (try std.sys.Fs.write_atomic(to, b)) is .Ok(_) { to } else { "" }
+}
+
+/// `name` with what no system lets into a file's name taken out.
+pub fn file_name(name: str) -> str {
+    let clean = ""
+    for b in std.bytes.of_str(name) {
+        clean.push_byte(if b < 32 || b == '/' || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { '-' } else { b })
+    }
+    if clean.trim_matches(".") == "" { "file.txt" } else { clean }
+}
+
+/// The text of a file an agent wants shown.
+pub fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(b) = move try std.sys.Fs.read_regular_bounded(path, ARTIFACT_BYTES) else { return .None }
+    let .Ok(s) = move try b.into_str() else { return .None }
+    .Some(s)
+}
+
+/// A key nobody can guess, for a webhook's address.
+pub fn new_key() -> Option<str> needs { std.sys.Random } {
+    let .Ok(b) = move try std.sys.Random.bytes(16) else { return .None }
+    .Some("wh_${std.enc.hex_str(b)}")
+}
+
+/// Opens a page file in the user's browser, or a folder, with what the system has for it.
+pub fn open_path(path: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let program = if std.os.target() is .Windows { "explorer.exe" } else if std.os.target() is .MacOs { "open" } else { "xdg-open" }
+    launch(std.sys.which(program, .BinaryOnly) ?? "", [if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() }])
+}
+
+/// Chrome's program, or another browser's that is made like it.
+pub fn find_browser() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("VIBER_BROWSER") is .Some(p) { return p }
+    for name in ["google-chrome", "chromium", "chrome", "msedge", "microsoft-edge"] { if std.sys.which(name, .BinaryOnly) is .Some(p) { return p } }
+    for root in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+        let dir = std.sys.Env.var(root) ?? ""
+        if dir == "" { continue }
+        for tail in ["/Google/Chrome/Application/chrome.exe", "/Microsoft/Edge/Application/msedge.exe"] { if std.sys.Fs.exists("$dir$tail") catch { _ => false } { return "$dir$tail" } }
+    }
+    let mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    if std.sys.Fs.exists(mac) catch { _ => false } { mac } else { "" }
+}
+
+/// Opens a browser with a profile of its own. A port only this computer reaches, whose number is in
+/// the profile's folder, lets agents drive it and the app fill in what it keeps for the user.
+pub fn open_browser(folder: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    launch(find_browser(), ["--user-data-dir=$folder", "--remote-debugging-port=0", "--no-first-run"])
+}
+
+fn launch(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    if program == "" { return false }
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let how = std.sys.SpawnOptions.piped()
+    how.stdin = .Null
+    how.stdout = .Null
+    how.stderr = .Null
+    how.detached = true
+    let .Ok(child) = move try std.sys.spawn_io(c, how) else { return false }
+    match move child.detach() {
+        .Ok(_) => true
+        .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; child.abort(); false }
+    }
+}

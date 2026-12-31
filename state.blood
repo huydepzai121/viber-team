@@ -1,0 +1,636 @@
+/// What the window shows, what the user can do in it, and what each of that changes.
+namespace viber
+
+@derive(Copy, Eq)
+pub enum Screen { Canvas, Chat, Activity, Board, Artifacts, Tickets, Meetings, Contacts, Calendar, Projects, Accounts, Browsers, Messages, Usage, Webhooks, Makers }
+
+pub const SCREENS: [Screen; 16] = [.Canvas, .Chat, .Activity, .Board, .Artifacts, .Tickets, .Meetings, .Contacts, .Calendar, .Projects, .Accounts, .Browsers, .Messages, .Usage, .Webhooks, .Makers]
+
+pub fn Screen.name(s: Screen) -> str {
+    match s {
+        .Canvas => "Canvas", .Chat => "Chat", .Activity => "Activity", .Board => "Board", .Artifacts => "Artifacts", .Tickets => "Tickets"
+        .Meetings => "Meetings", .Contacts => "Contacts", .Calendar => "Calendar", .Projects => "Projects", .Accounts => "Accounts", .Browsers => "Browser"
+        .Messages => "Messages", .Usage => "Usage", .Webhooks => "Webhooks", .Makers => "Coding Agents"
+    }
+}
+
+/// What a form in a box asks for.
+@derive(Copy, Eq)
+pub enum Form { Role, Card, Column, Contact, Milestone, Meeting, Project, Account, Browser, Webhook, Schedule, Profile, Vision }
+
+/// The form's title and its fields' names.
+pub fn Form.asks(f: Form) -> (str, Vec<str>) {
+    match f {
+        .Role => ("Add Role", ["Name, such as designer", "Role, such as UI designer", "What it is responsible for", "Skills, with commas between them"])
+        .Card => ("New Card", ["Title", "Who does it", "Due, as 2027-01-04"])
+        .Column => ("New Column", ["Name"])
+        .Contact => ("Add Contact", ["Name", "Role or company", "Note"])
+        .Milestone => ("New Milestone", ["Title", "Date, as 2027-01-04", "Note"])
+        .Meeting => ("Schedule Meeting", ["Title", "Date, as 2027-01-04", "Hour, 0 to 23", "Agents who take part"])
+        .Project => ("Link Project", ["Name", "Folder", "Note"])
+        .Account => ("Add Account", ["Name, such as Stripe", "Login", "Site it belongs to, such as stripe.com", "Password", "2FA secret", "Note"])
+        .Browser => ("New Profile", ["Name", "Its folder; empty for a new one", "What it is signed in to"])
+        .Webhook => ("Create Webhook", ["Name", "Agent it wakes", "What to do with a call"])
+        .Schedule => ("New Schedule", ["What to tell the orchestrator", "When, as 2027-01-04 09:00", "Every: hour, day, weekday or week"])
+        .Profile => ("Save Profile", ["Name", "Coding agent: claude, codex, omp, antigravity, gemini and so on, or acp for any other", "Program; empty for the usual one", "Arguments; empty for the usual ones", "Its own config folder or profile, for another sign-in", "Environment, as KEY=value; KEY=value", "Model", "Effort: low, medium, high or max"])
+        .Vision => ("Vision Model", ["API: openai, responses or anthropic", "Address; empty for OpenAI's or Anthropic's own", "Model", "API key"])
+    }
+}
+
+/// Whether field `i` of the form holds something nobody should read over the user's shoulder.
+pub fn Form.veils(f: Form, i: u64) -> bool { f == .Account && (i == 3 || i == 4) || f == .Vision && i == 3 }
+
+/// A secret as it is after an edit of the dots that stand for it. What is typed is not dots, so the
+/// dots before and after it say what of the old secret is still there.
+pub fn unveil(old: str, shown: str) -> str {
+    let (was, now) = (letters(old), letters(shown))
+    let head = 0u64
+    while head < now.len() && head < was.len() && now[head] == '•' { head += 1 }
+    let tail = 0u64
+    while tail + head < now.len() && tail + head < was.len() && now[now.len() - 1 - tail] == '•' { tail += 1 }
+    let out = ""
+    for i in 0..head { out.push_char(was[i]) }
+    for i in head..now.len() - tail { if now[i] != '•' { out.push_char(now[i]) } }
+    for i in was.len() - tail..was.len() { out.push_char(was[i]) }
+    out
+}
+
+priv fn letters(s: str) -> Vec<std.text.Char> { let out: Vec<std.text.Char> = []; for c in s.chars() { out.push(c) }; out }
+
+/// As many dots as `s` has letters.
+pub fn veil(s: str) -> str { let out = ""; for _ in s.chars() { out.push("•") }; out }
+
+@derive(Copy, Eq)
+pub enum Over { Nothing, NewTeam, Palette, Asking(Form), Sure }
+
+/// The fields of [[Ui.f]].
+pub const F_REPLY: u64 = 0
+pub const F_FOLDER: u64 = 1
+pub const F_QUERY: u64 = 2
+pub const F_TICKET: u64 = 3
+pub const F_COMMENT: u64 = 4
+pub const F_TITLE: u64 = 5
+pub const F_WORK: u64 = 6
+pub const F_MODEL: u64 = 7
+/// The first of a form's fields, and how many a form may have.
+pub const F_FORM: u64 = 8
+pub const FORM_FIELDS: u64 = 8
+
+/// Words marked in a text by dragging over them: which paragraph, and from where to where in it, as
+/// a line and a distance from its start.
+pub struct Mark { pub place: str = "", pub line: i64 = 0, pub x: f32 = 0.0, pub line2: i64 = 0, pub x2: f32 = 0.0, pub live: bool = false }
+
+/// A passage the user says something about: from the chat, or from the artifact `of`.
+pub struct Quote { pub of: i64 = 0, pub text: str = "", pub note: str = "" }
+
+/// A picture made ready for the window.
+@derive(Copy)
+pub struct Picture { pub id: ui.ImageId, pub w: f32, pub h: f32 }
+
+/// A secret that has to be sealed before it is kept.
+@derive(Copy, Eq)
+pub enum Secret { Password, Code, Env, Key }
+
+pub struct Ui {
+    pub team: i64 = 0
+    pub screen: Screen = .Canvas
+    pub agent: str = ""
+    pub settings: bool = false
+    pub more: bool = false
+    pub over: Over = .Nothing
+    pub f: Vec<str> = []
+    pub chat: Area = Area {}
+    pub prompt: Area = Area {}
+    pub playbook: Area = Area {}
+    pub single: bool = false
+    pub all: bool = false
+    pub needs: bool = false
+    pub open: i64 = 0
+    pub ticket: i64 = 0
+    pub artifact: i64 = 0
+    pub version: u64 = 0
+    pub weeks: i64 = 0
+    /// A line at the bottom, until a time.
+    pub note: str = ""
+    pub note_until: i64 = 0
+    /// The 2FA secrets of accounts, open, by the accounts' ids.
+    pub secrets: Vec<(i64, str)> = []
+    /// What is really in the form's fields that show dots.
+    pub veiled: Vec<str> = []
+    /// What the open form changes, or 0 for something new.
+    pub changing: i64 = 0
+    pub mark: Mark = Mark {}
+    pub quotes: Vec<Quote> = []
+    /// Pictures by their files, and the files of the pages of what was drawn into pictures.
+    pub pictures: Map<str, Picture> = Map.new()
+    /// The app's own mark.
+    pub logo: Picture = Picture { id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+    pub sheets: Map<str, Vec<str>> = Map.new()
+    /// Whether there is an icon beside the clock, and whether the window is closed behind it.
+    pub icon: bool = false
+    pub away: bool = false
+}
+
+/// Something only the window's loop can do.
+pub enum Ask {
+    Paste(Pad)
+    Copy(str)
+    /// Pick a folder for a field.
+    Folder(u64)
+    /// Pick a file whose path goes into a text.
+    File(Pad)
+    OpenPage { name: str, text: str }
+    Browse(str)
+    SaveTeam(i64)
+    LoadTeam
+    /// Put the keyboard in a text.
+    Focus(Pad)
+    /// Put the keyboard in the first field of the box that is open.
+    Field
+    /// Show the end of the chat.
+    Down
+    Seal { what: Secret, id: i64, text: str }
+    /// Open a file, or show it in its folder.
+    Open { path: str, folder: bool }
+    /// Write an artifact as a PDF or a Word file.
+    Print { name: str, text: str, word: bool }
+    Quit
+}
+
+pub struct State { pub a: App = App {}, pub u: Ui = Ui {}, pub asks: Vec<Ask> = [] }
+
+pub enum Msg {
+    Team(i64), Jump(i64, Screen, i64), Go(Screen), Agent(str), Settings(bool), More, Close, New, Palette, Ask(Form)
+    Set(u64, str), Edit(Pad, Edit), Send(Pad), Paste(Pad), Attach(Pad), PickFolder(u64)
+    Single(bool), Create, Pause, Theme, CatchUp, ReadAll
+    Stop, Restart, Reply, Answer(str), Submit
+    All(bool), Needs, Open(i64), Ticket(i64), Resolve, Drop, Artifact(i64), Version(u64), Export, Page
+    Move(i64, bool), Week(i64), Browse(str), Copy(str), Hook(i64), Remove(Form, i64)
+    Change(Form, i64), Drag(str, i64, f32, u8), Unmark, Quote(i64, str), Note(u64, str), Unquote(u64), Remark(i64)
+    OpenFile(str), ShowFile(str), Print(bool), Stay, Shut
+    Save, Engine(str), Effort(str), Permission, Retro, Delete, Sure, SaveTeam, LoadTeam, Work(i64)
+}
+
+pub fn State.new(move a: App) -> State {
+    let s = State { a: move a }
+    for _ in 0..F_FORM + FORM_FIELDS { s.u.f.push("") }
+    for _ in 0..FORM_FIELDS { s.u.veiled.push("") }
+    if s.a.data.teams.len() > 0 { let id = s.a.data.teams[0].id; s.pick(id) }
+    s
+}
+
+/// Where the team shown is, if there is any.
+pub fn State.t(s: State) -> Option<u64> { s.a.at(s.u.team) }
+
+pub fn State.pick(mut s: State, id: i64) {
+    let .Some(t) = s.a.at(id) else { return }
+    s.u.team = id
+    s.u.agent = s.a.data.teams[t].agents[0].name.clone()
+    s.u.ticket = 0
+    s.u.artifact = 0
+    s.u.open = 0
+    s.u.f[F_TITLE] = s.a.data.teams[t].title.clone()
+    s.u.f[F_WORK] = s.a.data.teams[t].folder.clone()
+    s.u.f[F_MODEL] = s.a.data.teams[t].model.clone()
+    s.u.playbook.set(s.a.data.teams[t].playbook)
+    s.asks.push(.Down)
+}
+
+pub fn State.tell(mut s: State, note: str) { s.u.note = note.clone(); s.u.note_until = s.a.now + 6 }
+
+pub fn State.go(mut s: State, x: Screen) {
+    s.u.screen = x
+    s.u.more = false
+    if x == .Chat { s.asks.push(.Down); s.asks.push(.Focus(.Chat)) }
+}
+
+fn State.ask(mut s: State, f: Form) {
+    s.u.over = .Asking(f)
+    s.u.changing = 0
+    for i in 0..FORM_FIELDS { s.u.f[F_FORM + i] = ""; s.u.veiled[i] = "" }
+    s.asks.push(.Field)
+}
+
+/// Opens the form with what is there now. Secrets stay out of it, and leaving them empty keeps them.
+fn State.change(mut s: State, f: Form, id: i64) {
+    s.ask(f)
+    s.u.changing = id
+    let have: Vec<str> = []
+    if f == .Profile { for p in s.a.data.profiles { if p.id == id { have = [p.name.clone(), p.kind.clone(), p.program.clone(), p.args.clone(), p.home.clone(), "", p.model.clone(), p.effort.clone()] } } }
+    if f == .Vision { let x = s.a.data.vision.clone(); have = [x.api, x.url, x.model] }
+    if f == .Account && s.t() is .Some(t) { for x in s.a.data.teams[t].accounts { if x.id == id { have = [x.name.clone(), x.login.clone(), x.site.clone(), "", "", x.note.clone()] } } }
+    for i in 0..have.len() { s.u.f[F_FORM + i] = have[i].clone() }
+}
+
+pub fn on(mut s: State, move m: Msg) {
+    s.a.dirty = true
+    match move m {
+        .Team(id) => { s.pick(id); s.u.over = .Nothing }
+        .Jump(id, x, item) => {
+            s.pick(id)
+            s.go(x)
+            s.u.over = .Nothing
+            if x == .Tickets { s.u.ticket = item }
+            if x == .Artifacts { s.u.artifact = item }
+        }
+        .Go(x) => { s.go(x); s.u.over = .Nothing }
+        .Agent(name) => { s.u.agent = name; s.u.settings = false }
+        .Settings(b) => s.u.settings = b
+        .More => s.u.more = !s.u.more
+        .Close => { s.u.over = .Nothing; s.u.more = false }
+        .New => { s.u.over = .NewTeam; s.u.more = false; s.asks.push(.Focus(.Prompt)) }
+        .Palette => { s.u.over = .Palette; s.u.more = false; s.u.f[F_QUERY] = ""; s.asks.push(.Field) }
+        .Ask(f) => s.ask(f)
+        .Set(i, x) => {
+            if s.u.over is .Asking(f) && i >= F_FORM && f.veils(i - F_FORM) {
+                let k = i - F_FORM
+                s.u.veiled[k] = unveil(s.u.veiled[k], x)
+                s.u.f[i] = veil(s.u.veiled[k])
+            } else { s.u.f[i] = x }
+        }
+        .Change(f, id) => s.change(f, id)
+        .Drag(place, line, x, how) => match how {
+            0 => s.u.mark = Mark { place, line, x, line2: line, x2: x, live: true }
+            1 => if s.u.mark.live && s.u.mark.place == place { s.u.mark.line2 = line; s.u.mark.x2 = x }
+            _ => s.u.mark.live = false
+        }
+        .Unmark => s.u.mark = Mark {}
+        .Quote(of, text) => { s.u.quotes.push(Quote { of, text }); s.u.mark = Mark {} }
+        .Note(i, x) => if i < s.u.quotes.len() { s.u.quotes[i].note = x }
+        .Unquote(i) => if i < s.u.quotes.len() { let _ = try s.u.quotes.remove(i) }
+        .OpenFile(x) => s.asks.push(.Open { path: x, folder: false })
+        .ShowFile(x) => s.asks.push(.Open { path: x, folder: true })
+        .Stay => s.a.data.stay = !s.a.data.stay
+        .Shut => if s.u.icon && s.a.data.stay { s.u.away = true } else { s.asks.push(.Quit) }
+        .Edit(p, e) => match p { .Chat => s.u.chat.edit(e), .Prompt => s.u.prompt.edit(e), .Playbook => s.u.playbook.edit(e) }
+        .Paste(p) => s.asks.push(.Paste(p))
+        .Attach(p) => s.asks.push(.File(p))
+        .PickFolder(i) => s.asks.push(.Folder(i))
+        .Send(p) => if p == .Prompt { s.create() } else { s.send() }
+        .Single(b) => s.u.single = b
+        .Create => s.create()
+        .Theme => s.a.data.dark = !s.a.data.dark
+        .CatchUp => { s.go(.Activity); s.u.all = true; s.u.needs = false }
+        .Copy(x) => { s.asks.push(.Copy(x)); s.tell("Copied") }
+        .Browse(x) => s.asks.push(.Browse(x))
+        .LoadTeam => { s.u.over = .Nothing; s.asks.push(.LoadTeam) }
+        .Week(n) => s.u.weeks = if n == 0 { 0 } else { s.u.weeks + n }
+        .All(b) => s.u.all = b
+        .Needs => s.u.needs = !s.u.needs
+        .Permission => s.a.data.permission = if s.a.data.permission == "bypassPermissions" { "acceptEdits" } else { "bypassPermissions" }
+        .ReadAll => for t in mut s.a.data.teams { for e in mut t.events { e.unread = false } }
+        .Open(id) => {
+            s.u.open = if s.u.open == id { 0 } else { id }
+            for t in mut s.a.data.teams { for e in mut t.events { if e.id == id { e.unread = false } } }
+        }
+        m => if s.t() is .Some(t) { s.on_team(t, move m) }
+    }
+}
+
+/// What concerns the team shown.
+fn State.on_team(mut s: State, t: u64, move m: Msg) {
+    match move m {
+        .Pause => s.a.pause(t)
+        .Stop => if s.a.data.teams[t].member(s.u.agent) is .Some(i) { s.a.stop(t, i) }
+        .Restart => if s.a.data.teams[t].member(s.u.agent) is .Some(i) { s.a.restart(t, i) }
+        .Reply => {
+            let x = std.mem.take(mut s.u.f[F_REPLY])
+            if x.trim() != "" && s.a.data.teams[t].member(s.u.agent) is .Some(i) { s.a.say(t, i, x.trim()); s.asks.push(.Down) }
+        }
+        .Answer(x) => { s.a.say(t, 0, x); s.asks.push(.Down) }
+        .Submit => s.submit(t)
+        .Ticket(id) => { s.u.ticket = id; s.u.f[F_TICKET] = "" }
+        .Resolve => {
+            let x = s.u.f[F_TICKET].trim().clone()
+            if x == "" { s.tell("Write an answer first."); return }
+            s.a.answer(t, s.shown_ticket(t), x)
+            s.u.f[F_TICKET] = ""
+        }
+        .Drop => s.a.answer(t, s.shown_ticket(t), "")
+        .Artifact(id) => { s.u.artifact = id; s.u.version = 0 }
+        .Version(n) => s.u.version = n
+        .Export => { let id = s.shown_artifact(t); for x in s.a.data.teams[t].artifacts { if x.id == id { s.a.wants.push(.Export { name: x.name.clone(), text: x.text(s.u.version), file: x.file(s.u.version) }) } } }
+        .Print(word) => { let id = s.shown_artifact(t); for x in s.a.data.teams[t].artifacts { if x.id == id { s.asks.push(.Print { name: x.name.clone(), text: x.text(s.u.version), word }) } } }
+        .Remark(id) => {
+            // All that was written about the artifact goes in one message.
+            let words = ""
+            for q in s.u.quotes { if q.of == id { words.push("${quoting(q.text)}\n${if q.note.trim() == "" { "(marked, with no comment)" } else { q.note.trim() }}\n\n") } }
+            let last = s.u.f[F_COMMENT].trim().clone()
+            words.push(last)
+            if words.trim() == "" { return }
+            s.a.comment(t, id, words.trim())
+            s.u.quotes.retain({ q => q.of != id })
+            s.u.f[F_COMMENT] = ""
+            s.tell("Sent to whoever made it.")
+        }
+        .Page => { let id = s.shown_artifact(t); for x in s.a.data.teams[t].artifacts { if x.id == id { s.asks.push(.OpenPage { name: x.name.clone(), text: x.text(s.u.version) }) } } }
+        .Move(id, right) => {
+            let cols = s.a.data.teams[t].board()
+            for c in mut s.a.data.teams[t].cards {
+                if c.id != id { continue }
+                let at = 0u64
+                for k in 0..cols.len() { if cols[k].0 == c.column { at = k } }
+                if right && at + 1 < cols.len() { at += 1 } else if !right && at > 0 { at -= 1 }
+                c.column = cols[at].0.clone()
+            }
+        }
+        .Hook(id) => for h in mut s.a.data.teams[t].hooks { if h.id == id { h.on = !h.on } }
+        .Remove(f, id) => s.remove(t, f, id)
+        .Save => {
+            if s.u.f[F_TITLE].trim() != "" { s.a.data.teams[t].title = s.u.f[F_TITLE].trim().clone() }
+            s.a.data.teams[t].folder = s.u.f[F_WORK].trim().clone()
+            s.a.data.teams[t].model = s.u.f[F_MODEL].trim().clone()
+            s.a.data.teams[t].playbook = s.u.playbook.text.trim().clone()
+            s.tell("Saved. Agents hear of it when they start over.")
+        }
+        .Engine(e) => {
+            if s.a.data.teams[t].engine != e { for x in mut s.a.data.teams[t].agents { if x.engine == "" { x.session = "" } } }
+            s.a.data.teams[t].engine = e
+        }
+        .Effort(e) => s.a.data.teams[t].effort = e
+        .Retro => s.a.data.teams[t].retro = !s.a.data.teams[t].retro
+        .Sure => s.u.over = .Sure
+        .Delete => {
+            for i in 0..s.a.data.teams[t].agents.len() { s.a.stop(t, i) }
+            let _ = try s.a.data.teams.remove(t)
+            s.u.over = .Nothing
+            s.u.team = 0
+            if s.a.data.teams.len() > 0 { let id = s.a.data.teams[0].id; s.pick(id) }
+        }
+        .SaveTeam => s.asks.push(.SaveTeam(s.u.team))
+        .Work(id) => for p in s.a.data.teams[t].projects.clone() {
+            if p.id != id { continue }
+            // A chat about one project is a team of one agent in its folder.
+            let made = s.a.new_team(p.name, p.folder, true, "")
+            s.pick(made)
+            s.go(.Chat)
+        }
+        _ => {}
+    }
+}
+
+/// An artifact's text: version `n`, or the last one for 0.
+pub fn Artifact.text(x: Artifact, n: u64) -> str {
+    if x.versions.len() == 0 { return "" }
+    x.versions[if n == 0 || n > x.versions.len() { x.versions.len() - 1 } else { n - 1 }].clone()
+}
+
+/// The file kept for version `n`, if that version is no text.
+pub fn Artifact.file(x: Artifact, n: u64) -> str {
+    let k = if n == 0 || n > x.versions.len() { x.versions.len() } else { n }
+    if k == 0 || k > x.files.len() { "" } else { x.files[k - 1].clone() }
+}
+
+/// The name under which the drawn pages of version `n` are kept, or nothing when it has none.
+pub fn Artifact.sheet(x: Artifact, n: u64) -> str {
+    let file = x.file(n)
+    if sort_of(file) == .Pdf { file } else if file == "" && is_page(x.name) { "page-${x.id}-${if n == 0 { x.versions.len() } else { n }}" } else { "" }
+}
+
+/// The pictures under a message: an agent's, and the ones among the files the user attached.
+pub fn Post.shown(p: Post) -> Vec<str> {
+    let out = p.pictures.clone()
+    if p.from != "you" { return out }
+    let lines: Vec<str> = p.text.split("\n")
+    for l in lines { if l.starts_with("File: ") && sort_of(l) == .Picture { out.push(l[6..].trim()) } }
+    out
+}
+
+/// A passage as a message quotes it.
+fn quoting(s: str) -> str { "> ${s.trim().replace("\n", "\n> ")}" }
+
+/// The ticket shown: the one picked, else the newest open one.
+pub fn State.shown_ticket(s: State, t: u64) -> i64 {
+    let first = 0i64
+    for x in s.a.data.teams[t].tickets { if x.id == s.u.ticket { return x.id }; if x.status == "open" || first == 0 { first = x.id } }
+    first
+}
+
+pub fn State.shown_artifact(s: State, t: u64) -> i64 {
+    let last = 0i64
+    for x in s.a.data.teams[t].artifacts { if x.id == s.u.artifact { return x.id }; last = x.id }
+    last
+}
+
+fn State.create(mut s: State) {
+    let prompt = s.u.prompt.text.trim().clone()
+    let folder = s.u.f[F_FOLDER].trim().clone()
+    if folder == "" { s.tell("Say which folder the team works in."); return }
+    let title = short(prompt, 32)
+    if title == "" { let parts: Vec<str> = folder.replace("\\", "/").split("/"); title = short(parts[parts.len() - 1], 32) }
+    if title == "" { title = "New team" }
+    let id = s.a.new_team(title, folder, s.u.single, prompt)
+    s.u.prompt.set("")
+    s.u.over = .Nothing
+    s.pick(id)
+    s.go(if prompt == "" || s.u.single { .Chat } else { .Canvas })
+}
+
+/// Sends what is written in the chat: to the orchestrator, or to the agent it begins with.
+fn State.send(mut s: State) {
+    let .Some(t) = s.t() else { return }
+    let x = s.u.chat.text.trim().clone()
+    let about = ""
+    for q in s.u.quotes { if q.of == 0 { about.push("${quoting(q.text)}\n${if q.note.trim() == "" { "" } else { "${q.note.trim()}\n" }}\n") } }
+    if x == "" && about == "" { return }
+    let i = 0u64
+    if x.starts_with("@") {
+        let rest: str = x[1..].clone()
+        let words: Vec<str> = rest.split(" ")
+        if s.a.data.teams[t].member(words[0]) is .Some(k) {
+            i = k
+            x = x[1 + words[0].len()..].trim().clone()
+            if x == "" { return }
+            if k != 0 { s.u.agent = s.a.data.teams[t].agents[k].name.clone(); s.tell("Sent to ${s.u.agent}. Its answer is in the Inspector.") }
+        }
+    }
+    s.a.say(t, i, "$about$x".trim())
+    s.u.quotes.retain({ q => q.of != 0 })
+    s.u.chat.set("")
+    s.asks.push(.Down)
+}
+
+fn State.submit(mut s: State, t: u64) {
+    let .Asking(f) = s.u.over else { return }
+    let g: Vec<str> = []
+    for i in 0..FORM_FIELDS { g.push(if f.veils(i) { s.u.veiled[i].trim().clone() } else { s.u.f[F_FORM + i].trim().clone() }) }
+    if g[0] == "" { s.tell("Fill in the first field."); return }
+    let id = if s.u.changing != 0 { s.u.changing } else { s.a.id() }
+    match f {
+        .Role => { let why = s.a.add_role(t, g[0], g[1], g[2], g[3]); if why != "" { s.tell(why); return } }
+        .Card => {
+            if g[2] != "" && !is_day(g[2]) { s.tell("Write the day as 2027-01-04."); return }
+            s.a.data.teams[t].cards.push(Card { id, title: g[0].clone(), who: g[1].clone(), due: g[2].clone() })
+        }
+        .Column => s.a.data.teams[t].columns.push(g[0].clone())
+        .Contact => s.a.data.teams[t].contacts.push(Contact { id, name: g[0].clone(), role: g[1].clone(), note: g[2].clone() })
+        .Milestone => {
+            if !is_day(g[1]) { s.tell("Write the day as 2027-01-04."); return }
+            s.a.data.teams[t].milestones.push(Milestone { id, title: g[0].clone(), day: g[1].clone(), note: g[2].clone() })
+        }
+        .Meeting => {
+            let hour = std.num.parse_i64(g[2]) ?? -1
+            if !is_day(g[1]) || hour < 0 || hour > 23 { s.tell("Write the day as 2027-01-04 and the hour as a number."); return }
+            s.a.data.teams[t].meetings.push(Meeting { id, title: g[0].clone(), day: g[1].clone(), hour, who: g[3].clone() })
+        }
+        .Project => {
+            if g[1] == "" { s.tell("Say where its folder is."); return }
+            s.a.data.teams[t].projects.push(Project { id, name: g[0].clone(), folder: g[1].clone(), note: g[2].clone() })
+        }
+        .Account => {
+            if g[4] != "" && totp(g[4], s.a.now) is .None { s.tell("That is no 2FA secret."); return }
+            if g[3] != "" && site_of(g[2]) == "" { s.tell("Say which site the password is for. It is typed nowhere else."); return }
+            let x = Account { id, name: g[0].clone(), login: g[1].clone(), site: site_of(g[2]), note: g[5].clone() }
+            let known = false
+            for y in mut s.a.data.teams[t].accounts {
+                if y.id != id { continue }
+                known = true
+                // A password kept for one site is not carried over to another.
+                if x.site == y.site { x.password = y.password.clone(); x.code = y.code.clone() }
+                y = x.clone()
+            }
+            if !known { s.a.data.teams[t].accounts.push(x) }
+            if g[3] != "" { s.asks.push(.Seal { what: .Password, id, text: g[3].clone() }) }
+            if g[4] != "" { s.asks.push(.Seal { what: .Code, id, text: g[4].clone() }) }
+        }
+        .Profile => {
+            let kind = g[1].lower()
+            if kind == "" { kind = "claude" }
+            if kind_of(kind).id != kind { s.tell("There is no coding agent called $kind. Write acp for one that is not listed."); return }
+            if kind == "acp" && g[2] == "" { s.tell("Say which program to run."); return }
+            for k in kinds() { if k.id == g[0].lower() { s.tell("${g[0]} is the name of a coding agent. Take another."); return } }
+            for p in s.a.data.profiles { if p.id != id && p.name.lower() == g[0].lower() { s.tell("There is already a profile called ${p.name}."); return } }
+            if g[7] != "" && !["low", "medium", "high", "max"].to_vec().contains(g[7].lower()) { s.tell("Effort is low, medium, high, max or empty."); return }
+            let x = Profile { id, name: g[0].clone(), kind, program: g[2].clone(), args: g[3].clone(), home: g[4].clone(), model: g[6].clone(), effort: g[7].lower() }
+            let known = false
+            let was = ""
+            for y in mut s.a.data.profiles { if y.id == id { known = true; was = y.name.clone(); x.env = y.env.clone(); y = x.clone() } }
+            if !known { s.a.data.profiles.push(x) } else if was != g[0] { s.a.rename_maker(was, g[0]) }
+            if g[5] != "" {
+                let lines = ""
+                let parts: Vec<str> = g[5].split(";")
+                for p in parts { if p.trim() != "" { lines.push("${p.trim()}\n") } }
+                s.asks.push(.Seal { what: .Env, id, text: lines })
+            }
+        }
+        .Vision => {
+            let api = g[0].lower()
+            if api != "openai" && api != "responses" && api != "anthropic" { s.tell("The API is openai, responses or anthropic."); return }
+            if g[2] == "" { s.tell("Say which model looks at pictures."); return }
+            let old = s.a.data.vision.clone()
+            // A key goes only to the address it was given for.
+            let same = old.api == api && old.url == g[1]
+            s.a.data.vision = Vision { api, url: g[1].clone(), model: g[2].clone(), key: if same { old.key.clone() } else { "" } }
+            if g[3] != "" { s.asks.push(.Seal { what: .Key, id, text: g[3].clone() }) }
+        }
+        .Browser => s.a.data.teams[t].browsers.push(Browser { id, name: g[0].clone(), folder: g[1].clone(), note: g[2].clone() })
+        .Webhook => {
+            let to = if g[1] == "" { s.a.data.teams[t].agents[0].name.clone() } else { g[1].clone() }
+            if s.a.data.teams[t].member(to) is .None { s.tell("There is no agent called $to."); return }
+            s.a.wants.push(.Hook { team: s.a.data.teams[t].id, agent: "you", name: g[0].clone(), to, note: g[2].clone() })
+        }
+        .Schedule => {
+            let at = read_time(g[1], s.a.zone)
+            if at == 0 { s.tell("Write the time as 2027-01-04 09:00."); return }
+            if g[2] != "" && next_time(at, g[2], s.a.now, s.a.zone) == 0 { s.tell("Every is hour, day, weekday, week or empty."); return }
+            s.a.data.teams[t].timers.push(Timer { id, who: s.a.data.teams[t].agents[0].name.clone(), text: g[0].clone(), at, every: g[2].clone() })
+        }
+    }
+    for i in 0..FORM_FIELDS { s.u.veiled[i] = "" }
+    s.u.over = .Nothing
+}
+
+/// The host's name in what the user wrote as a site.
+pub fn site_of(s: str) -> str {
+    let x = s.trim().lower().replace("https://", "").replace("http://", "")
+    let parts: Vec<str> = x.split("/")
+    parts[0].trim_matches(".")
+}
+
+/// A secret came back sealed.
+pub fn State.sealed(mut s: State, what: Secret, id: i64, x: str) {
+    match what {
+        .Key => s.a.data.vision.key = x.clone()
+        .Env => for p in mut s.a.data.profiles { if p.id == id { p.env = x.clone() } }
+        _ => for t in mut s.a.data.teams { for y in mut t.accounts { if y.id == id { if what == .Password { y.password = x.clone() } else { y.code = x.clone() } } } }
+    }
+    s.a.dirty = true
+}
+
+fn State.remove(mut s: State, t: u64, f: Form, id: i64) {
+    match f {
+        .Card => s.a.data.teams[t].cards.retain({ x => x.id != id })
+        .Contact => s.a.data.teams[t].contacts.retain({ x => x.id != id })
+        .Milestone => s.a.data.teams[t].milestones.retain({ x => x.id != id })
+        .Meeting => s.a.data.teams[t].meetings.retain({ x => x.id != id })
+        .Project => s.a.data.teams[t].projects.retain({ x => x.id != id })
+        .Account => { s.a.data.teams[t].accounts.retain({ x => x.id != id }); s.u.secrets.retain({ x => x.0 != id }) }
+        .Browser => s.a.data.teams[t].browsers.retain({ x => x.id != id })
+        .Webhook => s.a.data.teams[t].hooks.retain({ x => x.id != id })
+        .Schedule => s.a.data.teams[t].timers.retain({ x => x.id != id })
+        .Profile => {
+            for p in s.a.data.profiles.clone() { if p.id == id { s.a.rename_maker(p.name, "") } }
+            s.a.data.profiles.retain({ x => x.id != id })
+        }
+        .Vision => s.a.data.vision = Vision {}
+        _ => {}
+    }
+}
+
+/// What the palette finds: a label, what it is, and what choosing it does.
+pub fn State.find(s: State) -> Vec<(str, str, Msg)> {
+    let q = s.u.f[F_QUERY].trim().lower()
+    let out: Vec<(str, str, Msg)> = []
+    for t in s.a.data.teams { if q == "" || t.title.lower().contains(q) { out.push((t.title.clone(), "Team", .Team(t.id))) } }
+    for x in SCREENS { if q == "" || x.name().lower().contains(q) { out.push((x.name(), "View", .Go(x))) } }
+    if q == "" || "toggle light / dark theme".contains(q) { out.push(("Toggle Light / Dark Theme", "Action", .Theme)) }
+    if q == "" { return out }
+    // Everything written in any team.
+    for t in s.a.data.teams {
+        for x in t.agents { if "${x.name} ${x.role}".lower().contains(q) { out.push(("${t.title}: ${x.name}", "Agent", .Jump(t.id, .Canvas, 0))) } }
+        for x in t.tickets { if "${x.title} ${x.body} ${x.answer}".lower().contains(q) { out.push(("${t.title}: ${x.title}", "Ticket", .Jump(t.id, .Tickets, x.id))) } }
+        for x in t.cards { if x.title.lower().contains(q) { out.push(("${t.title}: ${x.title}", "Card", .Jump(t.id, .Board, x.id))) } }
+        for x in t.artifacts { if "${x.name} ${x.text(0)}".lower().contains(q) { out.push(("${t.title}: ${x.name}", "Artifact", .Jump(t.id, .Artifacts, x.id))) } }
+        for x in t.contacts { if "${x.name} ${x.role} ${x.note}".lower().contains(q) { out.push(("${t.title}: ${x.name}", "Contact", .Jump(t.id, .Contacts, x.id))) } }
+        for x in t.chat { if x.text.lower().contains(q) { out.push(("${t.title}: ${short(x.text, 60)}", "Chat", .Jump(t.id, .Chat, 0))) } }
+        for x in t.posts { if x.text.lower().contains(q) { out.push(("${t.title}: ${short(x.text, 60)}", "Message", .Jump(t.id, .Messages, 0))) } }
+        if out.len() > 60 { break }
+    }
+    out
+}
+
+/// Adds a team from a team file, paused, with new ids. It says where to look, not whom to trust:
+/// sessions and webhook keys belong to the computer it came from and are dropped.
+pub fn App.take_team(mut a: App, text: str) -> Option<i64> {
+    let .Ok(t) = try std.json.decode<Team>(text) else { return .None }
+    if t.agents.is_empty() { return .None }
+    // New ids for everything in it: ids are drawn from one row, so moving them on keeps them apart.
+    let base = a.data.next
+    let most = t.id
+    for x in t.events { most = std.num.max(most, x.id) }
+    for x in t.cards { most = std.num.max(most, x.id) }
+    for x in t.tickets { most = std.num.max(most, x.id) }
+    for x in t.artifacts { most = std.num.max(most, x.id) }
+    for x in mut t.events { x.id += base }
+    for x in mut t.cards { x.id += base }
+    for x in mut t.tickets { x.id += base }
+    for x in mut t.artifacts { x.id += base }
+    a.data.next = base + std.num.max(most, 0) + 1
+    for x in mut t.meetings { x.id = a.id() }
+    for x in mut t.contacts { x.id = a.id() }
+    for x in mut t.milestones { x.id = a.id() }
+    for x in mut t.projects { x.id = a.id() }
+    // What was sealed on another computer cannot be opened on this one.
+    for x in mut t.accounts { x.id = a.id(); x.password = ""; x.code = "" }
+    for x in mut t.artifacts { x.files.clear() }
+    for x in mut t.browsers { x.id = a.id() }
+    for x in mut t.timers { x.id = a.id() }
+    t.hooks.clear()
+    t.paused = true
+    for x in mut t.agents { x.session = ""; if x.status == "working" { x.status = "idle" } }
+    let id = a.id()
+    t.id = id
+    a.data.teams.push(move t)
+    a.dirty = true
+    .Some(id)
+}

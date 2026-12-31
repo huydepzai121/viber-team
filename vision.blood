@@ -1,0 +1,58 @@
+/// The question to a vision model and what comes back, in the three forms such models are asked in.
+namespace viber
+
+/// Where the question goes.
+pub fn Vision.address(x: Vision) -> str {
+    let base = x.url.trim()
+    while base.ends_with("/") { base = base[..base.len() - 1].clone() }
+    if base == "" { base = if x.api == "anthropic" { "https://api.anthropic.com" } else { "https://api.openai.com/v1" } }
+    // The whole address is taken too.
+    if base.ends_with("/messages") || base.ends_with("/chat/completions") || base.ends_with("/responses") { return base }
+    match x.api { "anthropic" => if base.ends_with("/v1") { "$base/messages" } else { "$base/v1/messages" }, "responses" => "$base/responses", _ => "$base/chat/completions" }
+}
+
+/// Whether a key may be sent there: over a safe line, or to this computer.
+pub fn Vision.is_safe(x: Vision) -> bool {
+    let a = x.address()
+    a.starts_with("https://") || a.starts_with("http://localhost") || a.starts_with("http://127.0.0.1")
+}
+
+/// The question about a picture of type `mime`, whose bytes are in `data` as Base64.
+pub fn Vision.question(x: Vision, ask: str, mime: str, data: str) -> str {
+    let (m, q) = (quoted(x.model), quoted(ask))
+    match x.api {
+        "anthropic" => "{\"model\":$m,\"max_tokens\":4096,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"$mime\",\"data\":\"$data\"}},{\"type\":\"text\",\"text\":$q}]}]}"
+        "responses" => "{\"model\":$m,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$q},{\"type\":\"input_image\",\"image_url\":\"data:$mime;base64,$data\"}]}]}"
+        _ => "{\"model\":$m,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":$q},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:$mime;base64,$data\"}}]}]}"
+    }
+}
+
+/// What curl is told over its standard input, so that the key is on no command line.
+pub fn Vision.call(x: Vision, key: str, body: str) -> str {
+    let out = "url = ${curl_text(x.address())}\nsilent\nshow-error\nmax-time = 170\nheader = \"content-type: application/json\"\ndata-binary = ${curl_text("@${body.replace("\\", "/")}")}\n"
+    if x.api == "anthropic" { out.push("header = \"anthropic-version: 2023-06-01\"\n") }
+    if key != "" { out.push("header = ${curl_text(if x.api == "anthropic" { "x-api-key: $key" } else { "authorization: Bearer $key" })}\n") }
+    out
+}
+
+fn curl_text(s: str) -> str { "\"${s.replace("\n", "").replace("\r", "").replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// The model's words in its answer, or why there are none.
+pub fn seen(answer: str) -> std.Result<str, str> {
+    let .Ok(x) = try std.json.Value.parse(answer) else { return .Err("The vision model's answer could not be read.") }
+    if x.get_view("error") is .Some(e) && !e.is_null() { return .Err("The vision model refused: ${word(e, "message")}") }
+    let out = ""
+    if x.get_view("content") is .Some(list) { out.push(texts(list.to_owned())) }
+    if x.get_view("choices") is .Some(list) && list.at_view(0) is .Some(c) && c.get_view("message") is .Some(m) { out.push(word(m, "content")) }
+    if x.get_view("output") is .Some(list) {
+        for k in 0..list.len() { if list.at_view(k) is .Some(o) && o.get_view("content") is .Some(c) { out.push(texts(c.to_owned())) } }
+    }
+    if out.trim() == "" { .Err("The vision model said nothing.") } else { .Ok(out.trim()) }
+}
+
+fn texts(list: std.json.Value) -> str { let out = ""; for k in 0..list.len() { if list.at_view(k) is .Some(p) { out.push(word(p, "text")) } }; out }
+
+pub fn mime_of(path: str) -> str {
+    let x = path.lower()
+    if x.ends_with(".png") { "image/png" } else if x.ends_with(".gif") { "image/gif" } else if x.ends_with(".webp") { "image/webp" } else if x.ends_with(".bmp") { "image/bmp" } else { "image/jpeg" }
+}
