@@ -24,6 +24,7 @@ pub struct Look {
     pub bad: ui.Color
     pub bad_soft: ui.Color
     pub grid: ui.Color
+    pub mark: ui.Color
 }
 
 // Every colour is opaque: Blood mixes light, not sRGB numbers, so the design's see-through whites
@@ -38,7 +39,7 @@ pub fn Look.of(dark: bool) -> Look {
             ink: rgb(244, 244, 250, 1.0), soft: rgb(165, 164, 188, 1.0), muted: rgb(122, 121, 146, 1.0)
             accent: rgb(124, 124, 255, 1.0), accent_soft: rgb(37, 37, 66, 1.0), accent_ink: rgb(165, 165, 255, 1.0)
             ok: rgb(52, 211, 153, 1.0), ok_soft: rgb(24, 47, 47, 1.0), warn: rgb(251, 191, 36, 1.0), warn_soft: rgb(52, 44, 31, 1.0)
-            bad: rgb(251, 113, 133, 1.0), bad_soft: rgb(55, 34, 45, 1.0), grid: rgb(41, 41, 75, 1.0)
+            bad: rgb(251, 113, 133, 1.0), bad_soft: rgb(55, 34, 45, 1.0), grid: rgb(41, 41, 75, 1.0), mark: rgb(66, 66, 130, 1.0)
         }
     } else {
         Look {
@@ -47,7 +48,7 @@ pub fn Look.of(dark: bool) -> Look {
             ink: rgb(20, 19, 32, 1.0), soft: rgb(83, 82, 104, 1.0), muted: rgb(118, 117, 140, 1.0)
             accent: rgb(91, 91, 214, 1.0), accent_soft: rgb(236, 236, 250, 1.0), accent_ink: rgb(70, 70, 184, 1.0)
             ok: rgb(10, 130, 90, 1.0), ok_soft: rgb(226, 243, 238, 1.0), warn: rgb(180, 95, 6, 1.0), warn_soft: rgb(250, 239, 225, 1.0)
-            bad: rgb(225, 29, 72, 1.0), bad_soft: rgb(251, 228, 233, 1.0), grid: rgb(225, 225, 248, 1.0)
+            bad: rgb(225, 29, 72, 1.0), bad_soft: rgb(251, 228, 233, 1.0), grid: rgb(225, 225, 248, 1.0), mark: rgb(205, 205, 250, 1.0)
         }
     }
 }
@@ -115,9 +116,9 @@ pub fn status_pill(mut v: ui.View<Msg>, l: Look, key: str, status: str) {
 
 /// How much a button calls for being pressed.
 @derive(Copy, Eq)
-pub enum Kind { Plain, Primary, Danger, Ghost }
+pub enum Press { Plain, Primary, Danger, Ghost }
 
-pub fn button(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: Kind, move msg: Msg) {
+pub fn button(mut v: ui.View<Msg>, l: Look, key: str, label: str, kind: Press, move msg: Msg) {
     let base = ui.Style { font: ui.Font.sized(12.0, M), radius: 7.0, pad: ui.Insets.xy(11.0, 6.0) }
     let st = match kind {
         .Primary => ui.Style { bg: .Some(l.accent), color: .Some(rgb(255, 255, 255, 1.0)), gradient: .Some(ui.Gradient { from: rgb(91, 91, 214, 1.0), to: rgb(124, 58, 237, 1.0) }), hover_opacity: .Some(0.9), ..base }
@@ -144,6 +145,17 @@ pub fn input(mut v: ui.View<Msg>, l: Look, s: Ui, key: str, hint: str, at: u64) 
 
 pub fn rule(mut v: ui.View<Msg>, l: Look, key: str) {
     v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.border) }) })
+}
+
+/// A picture no wider than `wide` and no higher than `high`, or what is to be said while there is none.
+pub fn picture(mut v: ui.View<Msg>, l: Look, s: Ui, key: str, path: str, wide: f32, high: f32) {
+    match s.pictures.get_cloned(path) {
+        .Some(p) => if p.w == 0.0 { put(mut v, key, "This picture cannot be shown: ${short(path, 60)}", 11.5, R, l.muted) } else {
+            let share = std.num.min<f32>(1.0, std.num.min<f32>(wide / p.w, high / p.h))
+            v.image_styled(key, ui.Size { w: p.w * share, h: p.h * share }, p.id, v.style(ui.Style { radius: 6.0 }))
+        }
+        .None => put(mut v, key, "Loading the picture…", 11.5, R, l.muted)
+    }
 }
 
 /// A page that scrolls, with its heading and what can be done there.

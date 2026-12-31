@@ -10,7 +10,7 @@ fn an_app() -> App {
 fn only_turn(mut a: App) -> (str, str) {
     a.pump()
     assert a.wants.len() == 1
-    for w in move std.mem.take(mut a.wants) { if move w is .Turn { agent, prompt, .. } { return (agent, prompt) } }
+    for w in move std.mem.take(mut a.wants) { if move w is .Turn(x) { return (x.agent.clone(), x.prompt.clone()) } }
     ("", "")
 }
 
@@ -86,7 +86,7 @@ test "agents who keep answering each other come to a stop" {
     while !a.data.teams[0].paused && n < 200 {
         a.pump()
         for w in move std.mem.take(mut a.wants) {
-            if move w is .Turn { agent, .. } { a.finish(id, agent, if agent == "dev" { "ok" } else { "```viber\n{\"do\":\"send\",\"to\":\"dev\",\"text\":\"again\"}\n```" }, "") }
+            if move w is .Turn(x) { let agent = x.agent.clone(); a.finish(id, agent, if agent == "dev" { "ok" } else { "```viber\n{\"do\":\"send\",\"to\":\"dev\",\"text\":\"again\"}\n```" }, "") }
         }
         n += 1
     }
@@ -109,7 +109,7 @@ test "an artifact shown again is a new version" {
     let _ = only_turn(mut a)
     a.finish(id, "orchestrator", "```viber\n[{\"do\":\"artifact\",\"name\":\"a.md\",\"text\":\"one\"},{\"do\":\"artifact\",\"name\":\"a.md\",\"file\":\"a.md\"}]\n```", "")
     assert a.wants.len() == 1 && a.wants[0] is .Read { path, .. } && path == "/work/a.md"
-    a.artifact_read(id, "orchestrator", "a.md", .Some("two"), "")
+    a.artifact_read(id, "orchestrator", "a.md", .Some("two"), "", "")
     assert a.data.teams[0].artifacts.len() == 1 && a.data.teams[0].artifacts[0].versions.len() == 2
 }
 

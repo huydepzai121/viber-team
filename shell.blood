@@ -139,7 +139,7 @@ fn count_of(s: State, t: u64, x: Screen) -> str {
         .Canvas => m.agents.len(), .Chat => m.chat.len(), .Activity => m.unread(), .Board => m.cards.len(), .Artifacts => m.artifacts.len()
         .Tickets => m.open_tickets(), .Meetings => m.meetings.len() + m.timers.len(), .Contacts => m.contacts.len(), .Calendar => m.milestones.len()
         .Projects => m.projects.len(), .Accounts => m.accounts.len(), .Browsers => m.browsers.len(), .Messages => m.posts.len()
-        .Usage => return dollars(m.usd()), .Webhooks => m.hooks.len()
+        .Usage => return dollars(m.usd()), .Webhooks => m.hooks.len(), .Makers => s.a.data.profiles.len()
     }
     if n == 0 { "" } else { "$n" }
 }
@@ -350,7 +350,7 @@ fn palette(mut v: ui.View<Msg>, l: Look, s: State) {
 
 fn form(mut v: ui.View<Msg>, l: Look, s: State, f: Form) {
     let (title, asks) = f.asks()
-    box_head(mut v, l, title)
+    box_head(mut v, l, if s.u.changing != 0 { "Change ${title.replace("Add ", "").replace("New ", "")}" } else { title })
     v.col("fields", ui.Box { gap: 10.0, pad: ui.Insets.xy(18.0, 16.0) }) { mut v =>
         v.key(.Enter, ui.Mods {}, .Submit)
         for i in 0..asks.len() {
@@ -361,8 +361,9 @@ fn form(mut v: ui.View<Msg>, l: Look, s: State, f: Form) {
         }
         v.row("go", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             if f == .Project || f == .Browser { button(mut v, l, "pick", "Browse for the folder", .Plain, .PickFolder(F_FORM + 1)) }
+            if s.u.changing != 0 { put(mut v, "keep", "Leave a secret empty to keep it.", 11.0, R, l.muted) }
             v.space()
-            button(mut v, l, "ok", title, .Primary, .Submit)
+            button(mut v, l, "ok", if s.u.changing != 0 || f == .Vision { "Save" } else { title }, .Primary, .Submit)
         }
     }
 }
@@ -429,7 +430,7 @@ fn inspector(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
     v.col("kvs", ui.Box { gap: 8.0, style: v.style(ui.Style { bg: .Some(l.subtle), pad: ui.Insets.xy(14.0, 9.0) }) }) { mut v =>
         v.row("a", ui.Box { gap: 8.0 }) { mut v =>
             kv(mut v, l, "s", "Status", if x.limited { "until ${hour_of(x.wait_until, s.a.zone)}" } else { status })
-            kv(mut v, l, "m", "Model", "${if x.engine == "" { m.engine } else { x.engine }} ${if x.model == "" { m.model } else { x.model }}")
+            kv(mut v, l, "m", "Model", "${s.a.maker_name(if x.engine == "" { m.engine } else { x.engine })} ${s.a.maker(t, i).model}")
         }
         v.row("b", ui.Box { gap: 8.0 }) { mut v =>
             kv(mut v, l, "t", "Talking to", if x.talk == "" { "nobody yet" } else { x.talk })
@@ -484,7 +485,17 @@ fn settings(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
         }
         v.col("engine", ui.Box { gap: 4.0 }) { mut v =>
             put(mut v, "t", "Coding agent", 11.5, R, l.muted)
-            segments(mut v, l, "s") { mut v => for (id, name) in [("claude", "Claude Code"), ("codex", "Codex")] { tab(mut v, l, id, name, s.a.data.teams[t].engine == id, .Engine(id.clone())) } }
+            for (id, name) in s.a.makers() {
+                let on = s.a.data.teams[t].engine.lower() == id.lower()
+                v.row("e $id", ui.Box { align: .Center, gap: 8.0, style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { l.accent_soft } else { l.subtle }), hover_bg: .Some(if on { l.accent_soft } else { l.hover }), pad: ui.Insets.xy(10.0, 6.0) }) }) { mut v =>
+                    put(mut v, "n", name, 12.0, M, if on { l.accent_ink } else { l.ink })
+                    v.space()
+                    if on { put(mut v, "o", "in use", 11.0, R, l.accent_ink) }
+                }
+                v.on_click(.Engine(id.clone()))
+                v.describe_label(name)
+            }
+            button(mut v, l, "more", "Profiles and other coding agents", .Ghost, .Go(.Makers))
         }
         v.col("effort", ui.Box { gap: 4.0 }) { mut v =>
             put(mut v, "t", "Effort", 11.5, R, l.muted)
@@ -498,6 +509,7 @@ fn settings(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
         rule(mut v, l, "r")
         setting(mut v, l, "retro", "Look back after work", "The orchestrator improves the team once it is at rest.", if s.a.data.teams[t].retro { "On" } else { "Off" }, .Retro)
         setting(mut v, l, "perm", "What agents may do", "For all teams.", if s.a.data.permission == "bypassPermissions" { "Everything" } else { "Edit files" }, .Permission)
+        if s.u.icon { setting(mut v, l, "stay", "When the window is closed", "Agents go on, and the app is beside the clock.", if s.a.data.stay { "Keep running" } else { "Quit" }, .Stay) }
         setting(mut v, l, "exp", "Team file", "All of this team, to keep or to move.", "Export", .SaveTeam)
         setting(mut v, l, "imp", "Another team's file", "Added as a new, paused team.", "Import", .LoadTeam)
         setting(mut v, l, "del", "Delete this team", "Its project folder stays.", "Delete", .Sure)

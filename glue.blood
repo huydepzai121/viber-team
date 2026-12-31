@@ -1,0 +1,93 @@
+/// Secrets at rest, the icon beside the clock, and notifications. Windows has its own means for all
+/// three; elsewhere a key file that only the user can read seals the secrets.
+namespace viber
+
+pub extern service WinSys {
+    @target(os = "windows")
+    fn seal(text: [u8], mut out: [u8]) -> u64 = "viber_win_seal"
+    @target(os = "windows")
+    fn open(text: [u8], mut out: [u8]) -> u64 = "viber_win_open"
+    @target(os = "windows")
+    fn icon() -> i32 = "viber_win_icon"
+    @target(os = "windows")
+    fn asked() -> i32 = "viber_win_asked"
+    @target(os = "windows")
+    fn tell(title: [u8], text: [u8]) = "viber_win_tell"
+    @target(os = "windows")
+    fn gone() = "viber_win_gone"
+    @target(os = "windows")
+    fn in_front() -> i32 = "viber_win_in_front"
+}
+
+/// The key that seals secrets where the system has none for it, made on first use.
+priv fn seal_key(dir: str) -> Option<[u8; 32]> needs { std.sys.Fs, std.sys.Random } {
+    let path = "$dir/key"
+    let got = std.bytes.Bytes.new()
+    if !(std.sys.Fs.exists(path) catch { _ => false }) {
+        let .Ok(b) = move try std.sys.Random.bytes(32) else { return .None }
+        let _ = try std.sys.Fs.make_dir_all(dir)
+        let .Ok(fd) = move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) else { return .None }
+        let ok = (try std.sys.Fs.write_all(fd, b)) is .Ok(_)
+        let _ = try std.sys.Fs.close(move fd)
+        if !ok { return .None }
+    }
+    if !((try std.sys.Fs.read_into(path, mut got)) is .Ok(_)) || got.len() != 32 { return .None }
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { key[i] = got.byte(i) }
+    .Some(key)
+}
+
+/// `text` sealed for this user on this computer, or nothing if that failed.
+pub fn seal(dir: str, text: str) -> Option<str> needs { std.sys.Fs, std.sys.Random, WinSys } {
+    if std.os.target() is .Windows {
+        let out: Vec<u8> = Vec.filled(text.len() + 4096, 0u8)
+        let n = WinSys.seal(std.bytes.of_str(text), mut out)
+        return if n == 0 { .None } else { .Some("w1:${std.enc.base64_str(out[..n], .Standard)}") }
+    }
+    let .Some(key) = seal_key(dir) else { return .None }
+    let .Ok(b) = move try std.sys.Random.bytes(12) else { return .None }
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0..12u64 { nonce[i] = b[i] }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(nonce)
+    if !((try std.crypto.chacha20_poly1305_seal(key, nonce, "viber-team", std.bytes.of_str(text), mut out)) is .Ok(_)) { return .None }
+    .Some("k1:${std.enc.base64_str(out.view_of(), .Standard)}")
+}
+
+/// What [[seal]] sealed, or nothing when it was sealed elsewhere or was changed.
+pub fn unseal(dir: str, sealed: str) -> Option<str> needs { std.sys.Fs, std.sys.Random, WinSys } {
+    if sealed.len() < 4 { return .None }
+    let .Ok(b) = move try std.enc.base64_decode_vec(std.bytes.of_str(sealed[3..]), .Standard) else { return .None }
+    if sealed.starts_with("w1:") {
+        if !(std.os.target() is .Windows) { return .None }
+        let out: Vec<u8> = Vec.filled(b.len() + 16, 0u8)
+        let n = WinSys.open(b, mut out)
+        return if n == 0 { .None } else { open_text(out[..n]) }
+    }
+    if !sealed.starts_with("k1:") || b.len() < 28 || !(std.sys.Fs.exists("$dir/key") catch { _ => false }) { return .None }
+    let .Some(key) = seal_key(dir) else { return .None }
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0..12u64 { nonce[i] = b[i] }
+    let out = std.bytes.Bytes.new()
+    if !((try std.crypto.chacha20_poly1305_open(key, nonce, "viber-team", b[12..], mut out)) is .Ok(_)) { return .None }
+    open_text(out.view_of())
+}
+
+priv fn open_text(b: [u8]) -> Option<str> { match move try std.text.from_utf8_slice(b) { .Ok(s) => .Some(s), .Err(_) => .None } }
+
+/// Puts an icon beside the clock. Whether this system let it.
+pub fn show_icon() -> bool needs { WinSys } { if std.os.target() is .Windows { WinSys.icon() != 0 } else { false } }
+
+/// What the user asked for at the icon: 1 for the window, 2 for the end of the app.
+pub fn icon_asked() -> i32 needs { WinSys } { if std.os.target() is .Windows { WinSys.asked() } else { 0 } }
+
+pub fn drop_icon() needs { WinSys } { if std.os.target() is .Windows { WinSys.gone() } }
+
+/// Shows a notification of the system's, unless the user is looking at the app.
+pub fn notify(title: str, text: str) needs { WinSys, ui.desktop.Host, std.sys.Process, std.sys.Env, std.sys.Fs } {
+    match std.os.target() {
+        .Windows => if WinSys.in_front() == 0 { WinSys.tell(std.bytes.of_str(title), std.bytes.of_str(if text == "" { title } else { text })) }
+        .MacOs => { let _ = try ui.desktop.notify(ui.desktop.Notification { title: title.clone(), body: text.clone() }) }
+        _ => if std.sys.which("notify-send", .BinaryOnly) is .Some(p) { let _ = launch(p, ["--app-name=viber-team", "--", title.clone(), text.clone()]) }
+    }
+}

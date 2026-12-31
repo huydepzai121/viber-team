@@ -27,6 +27,7 @@ pub fn App.event(mut a: App, t: u64, who: str, what: str, text: str, needs_you: 
     let id = a.id()
     a.data.teams[t].events.push(Event { id, at: a.now, who: who.clone(), what: what.clone(), text: text.clone(), needs_you })
     trim_to(mut a.data.teams[t].events, KEPT)
+    if needs_you { a.tells.push(("${a.data.teams[t].title}: $what", text.clone())) }
     a.dirty = true
 }
 
@@ -252,19 +253,65 @@ pub fn App.pump(mut a: App) {
             if i != 0 { a.data.teams[t].since_retro += 1 }
             a.trace(t, i, "asked", who, said)
             let session = a.data.teams[t].agents[i].session.clone()
-            let others: Vec<str> = []
-            for o in 0..a.data.teams.len() { if o != t && !a.data.teams[o].single { others.push(a.data.teams[o].title.clone()) } }
-            let prompt = if session == "" { "${briefing(a.data.teams[t], i, a.skills, day_of(a.now, a.zone), others)}\n# Now\n$said" } else { said }
-            let model = a.data.teams[t].agents[i].model.clone()
-            if model == "" { model = a.data.teams[t].model.clone() }
-            a.wants.push(.Turn {
+            let maker = a.maker(t, i)
+            // Agents of the protocol may have lost their session, which only shows once they run.
+            let first = if session != "" && !kind_of(maker.kind).is_acp() { "" } else { "${a.briefing(t, i)}${if session == "" { "" } else { a.recap(t, i) }}\n# Now\n$said" }
+            a.wants.push(.Turn(Run {
                 team: a.data.teams[t].id, agent: a.data.teams[t].agents[i].name.clone(), folder: a.data.teams[t].folder.clone()
-                prompt, session, model
-                engine: if a.data.teams[t].agents[i].engine == "" { a.data.teams[t].engine.clone() } else { a.data.teams[t].agents[i].engine.clone() }
-                effort: if a.data.teams[t].agents[i].effort == "" { a.data.teams[t].effort.clone() } else { a.data.teams[t].agents[i].effort.clone() }
-            })
+                prompt: if session == "" { first.clone() } else { said }, first, session, maker
+            }))
         }
     }
+}
+
+/// The coding agent that runs agent `i`, with the model and effort that count for it.
+pub fn App.maker(a: App, t: u64, i: u64) -> Profile {
+    let x = a.data.teams[t].agents[i].clone()
+    let name = if x.engine == "" { a.data.teams[t].engine.clone() } else { x.engine.clone() }
+    let p = Profile { kind: name.clone() }
+    for q in a.data.profiles { if q.name.lower() == name.lower() { p = q.clone() } }
+    // A profile's model goes before the plain names of Claude's, which its agent may not know.
+    if p.model == "" || !(x.model == "" || plain_model(x.model)) { p.model = if x.model == "" { a.data.teams[t].model.clone() } else { x.model.clone() } }
+    if x.effort != "" { p.effort = x.effort.clone() } else if p.effort == "" { p.effort = a.data.teams[t].effort.clone() }
+    p
+}
+
+/// Teams and agents that name a profile follow its new name, or fall back when it is gone.
+pub fn App.rename_maker(mut a: App, was: str, now: str) {
+    for t in mut a.data.teams {
+        if t.engine.lower() == was.lower() { t.engine = if now == "" { "claude" } else { now.clone() }; if now == "" { for x in mut t.agents { if x.engine == "" { x.session = "" } } } }
+        for x in mut t.agents { if x.engine != "" && x.engine.lower() == was.lower() { x.engine = now.clone(); if now == "" { x.session = "" } } }
+    }
+}
+
+fn plain_model(m: str) -> bool { m == "opus" || m == "sonnet" || m == "haiku" }
+
+/// What an agent can be run with: the id and the name of each coding agent found, and the profiles.
+pub fn App.makers(a: App) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for k in kinds() { if k.id == "claude" || k.id == "codex" || a.found.contains(k.id) { out.push((k.id.clone(), k.name.clone())) } }
+    for p in a.data.profiles { out.push((p.name.clone(), p.name.clone())) }
+    out
+}
+
+/// The name shown for a coding agent or a profile.
+pub fn App.maker_name(a: App, id: str) -> str {
+    for p in a.data.profiles { if p.name.lower() == id.lower() { return p.name.clone() } }
+    kind_of(id).name
+}
+
+/// The end of what an agent said and was told, for one that has to begin a new session.
+fn App.recap(a: App, t: u64, i: u64) -> str {
+    let trace = a.data.teams[t].agents[i].trace.clone()
+    let out = ""
+    let from = if trace.len() > 24 { trace.len() - 24 } else { 0 }
+    // The last entry is what it is told now.
+    for k in from..trace.len() {
+        let x = trace[k].clone()
+        if k + 1 == trace.len() || x.kind != "said" && x.kind != "asked" { continue }
+        out.push("\n${if x.kind == "said" { "You" } else { x.from }}: ${lines_of(x.text, 8)}\n")
+    }
+    if out == "" { "" } else { "\n# Before\nYou worked on this already, in a session that is gone. This is the end of it:\n$out" }
 }
 
 /// An agent's turn is over. `reply` is its final message; `trouble` says why it broke, if it did.
@@ -304,9 +351,11 @@ pub fn App.finish(mut a: App, team: i64, agent: str, reply: str, trouble: str) {
     let quiet = false
     let options: Vec<str> = []
     let charts: Vec<Chart> = []
+    let pictures: Vec<str> = []
     for x in acts {
         match word(x, "do") {
             "quiet" => quiet = true
+            "picture" => if sort_of(word(x, "file")) == .Picture { pictures.push(a.data.teams[t].path_of(word(x, "file"))) }
             "ask" => for o in words_of(x, "options") { options.push(o.clone()) }
             "chart" => {
                 let c = Chart { title: word(x, "title"), labels: words_of(x, "labels") }
@@ -320,10 +369,11 @@ pub fn App.finish(mut a: App, team: i64, agent: str, reply: str, trouble: str) {
     if words != "" {
         if i == 0 {
             let at = a.now
-            a.data.teams[t].chat.push(Post { from: agent.clone(), to: "you", at, text: words.clone(), options, charts })
+            a.data.teams[t].chat.push(Post { from: agent.clone(), to: "you", at, text: words.clone(), options, charts, pictures })
             trim_to(mut a.data.teams[t].chat, KEPT)
         }
         a.event(t, agent, if i == 0 { "Wrote to you" } else { "Reported" }, words, false)
+        if i == 0 && !quiet { a.tells.push(("${a.data.teams[t].title}: $agent", words.clone())) }
         if quiet { let n = a.data.teams[t].events.len(); a.data.teams[t].events[n - 1].unread = false }
     }
     for x in acts { a.act(t, agent, x) }
@@ -434,13 +484,18 @@ fn App.try_act(mut a: App, t: u64, i: u64, x: std.json.Value) -> str {
             if role != "" { a.data.teams[t].agents[k].role = role.clone() }
             if job != "" { a.data.teams[t].agents[k].job = job.clone() }
             let (engine, effort) = (word(x, "engine"), word(x, "effort"))
-            if engine == "claude" || engine == "codex" {
+            let known = ""
+            for (id, _) in a.makers() { if id.lower() == engine.lower() { known = id.clone() } }
+            if engine != "" && known == "" { return "`$name` is there, but there is no coding agent or profile called `$engine`." }
+            if known != "" {
+                engine = known
                 // Another coding agent does not know the old one's conversation.
                 if a.data.teams[t].agents[k].engine != engine { a.data.teams[t].agents[k].session = "" }
                 a.data.teams[t].agents[k].engine = engine
             }
             if effort == "low" || effort == "medium" || effort == "high" || effort == "max" { a.data.teams[t].agents[k].effort = effort }
-            if model == "opus" || model == "sonnet" || model == "haiku" { a.data.teams[t].agents[k].model = model }
+            // The full names of models are for coding agents that have others than Claude's three.
+            if plain_model(model) || model != "" && a.maker(t, k).kind != "claude" { a.data.teams[t].agents[k].model = model }
             if !(x.get_view("skills") is .None) { a.data.teams[t].agents[k].skills = skills }
             // One that has begun is told what changed; a new one is briefed as it starts.
             if a.data.teams[t].agents[k].session != "" { a.mail(t, k, "app", "Your orchestrator changed your role. Role: ${a.data.teams[t].agents[k].role}. Job: ${a.data.teams[t].agents[k].job}$told") }
@@ -450,6 +505,32 @@ fn App.try_act(mut a: App, t: u64, i: u64, x: std.json.Value) -> str {
         "quiet" => {}
         "ask" => if i != 0 { return "only who talks with the user has buttons." }
         "chart" => if i != 0 { return "only who talks with the user draws charts." }
+        "picture" => {
+            if i != 0 { return "only who talks with the user shows pictures; use `artifact`." }
+            if sort_of(word(x, "file")) != .Picture { return "`file` is no picture the app can show." }
+        }
+        "look" => {
+            if a.data.vision.model == "" { return "the user has set no vision model." }
+            if sort_of(word(x, "file")) != .Picture { return "`file` is no picture." }
+            a.wants.push(.Look { team: a.data.teams[t].id, agent: me, path: a.data.teams[t].path_of(word(x, "file")), ask: if word(x, "ask") == "" { "Describe this picture in detail." } else { word(x, "ask") } })
+        }
+        "browser" => {
+            let b = match a.browser(t, word(x, "name")) { .Ok(b) => b, .Err(why) => return why }
+            a.wants.push(.Browse { folder: a.folder_of_browser(b) })
+        }
+        "fill" => {
+            let b = match a.browser(t, word(x, "browser")) { .Ok(b) => b, .Err(why) => return why }
+            let what = word(x, "what")
+            for y in a.data.teams[t].accounts {
+                if y.name.lower() != word(x, "account").lower() { continue }
+                let there = match what { "login" => y.login, "password" => y.password, "code" => y.code, _ => return "`what` is login, password or code." }
+                if there == "" { return "the user has given no $what for `${y.name}`. Open a ticket if you need it." }
+                if y.site == "" { return "the user has not said which site `${y.name}` is for." }
+                a.wants.push(.Fill { team: a.data.teams[t].id, agent: me, account: y.id, what, folder: a.folder_of_browser(b) })
+                return ""
+            }
+            return "there is no account `${word(x, "account")}`."
+        }
         "playbook" => {
             if !head { return "only the orchestrator changes the playbook." }
             a.data.teams[t].playbook = word(x, "text")
@@ -547,12 +628,12 @@ fn App.try_act(mut a: App, t: u64, i: u64, x: std.json.Value) -> str {
             if name == "" { return "the artifact has no name." }
             let (file, note) = (word(x, "file"), word(x, "note"))
             if file != "" {
-                let path = if file.starts_with("/") || file.contains(":") { file } else { "${a.data.teams[t].folder}/$file" }
+                let path = a.data.teams[t].path_of(file)
                 a.wants.push(.Read { team: a.data.teams[t].id, agent: me, name, path, note })
             } else {
                 let text = word(x, "text")
                 if text == "" { return "the artifact has neither `file` nor `text`." }
-                a.show_artifact(t, me, name, text, note)
+                a.show_artifact(t, me, name, text, "", note)
             }
         }
         "milestone" => {
@@ -583,6 +664,27 @@ pub fn App.hook_made(mut a: App, team: i64, agent: str, name: str, to: str, note
 }
 
 pub fn App.hook_url(a: App, key: str) -> str { "http://127.0.0.1:${a.data.port}/hooks/$key" }
+
+/// Where a file is that an agent names, from the project folder on.
+pub fn Team.path_of(t: Team, file: str) -> str { if file.starts_with("/") || file.contains(":") { file.clone() } else { "${t.folder}/$file" } }
+
+/// The browser profile called `name`, or the only one there is.
+fn App.browser(a: App, t: u64, name: str) -> std.Result<Browser, str> {
+    let all = a.data.teams[t].browsers.clone()
+    if all.is_empty() { return .Err("the user has no browser profile. Open a ticket if you need one.") }
+    if name == "" && all.len() == 1 { return .Ok(all[0].clone()) }
+    for b in all { if b.name.lower() == name.lower() { return .Ok(b.clone()) } }
+    .Err("there is no browser profile `$name`.")
+}
+
+/// Where a profile's browser keeps its things: a folder of the user's or one of the app's.
+pub fn App.folder_of_browser(a: App, b: Browser) -> str { if b.folder == "" { "${a.dir}/browsers/profile-${b.id}" } else { b.folder.clone() } }
+
+/// Tells an agent how something went that it had asked the app for.
+pub fn App.report(mut a: App, team: i64, agent: str, text: str) {
+    let .Some(t) = a.at(team) else { return }
+    if a.data.teams[t].member(agent) is .Some(i) { a.mail(t, i, "app", text) }
+}
 
 /// When a usage limit named in `text` resets, or 0 when it names none.
 pub fn limit_reset(text: str, now: i64, zone: i64) -> i64 {
@@ -629,7 +731,7 @@ pub fn App.has_skill(a: App, name: str) -> bool {
 }
 
 /// A new version of the artifact called `name`.
-pub fn App.show_artifact(mut a: App, t: u64, by: str, name: str, text: str, note: str) {
+pub fn App.show_artifact(mut a: App, t: u64, by: str, name: str, text: str, file: str, note: str) {
     let at: Option<u64> = .None
     for k in 0..a.data.teams[t].artifacts.len() { if a.data.teams[t].artifacts[k].name == name { at = .Some(k) } }
     if at is .None { let id = a.id(); a.data.teams[t].artifacts.push(Artifact { id, name: name.clone() }) }
@@ -637,7 +739,9 @@ pub fn App.show_artifact(mut a: App, t: u64, by: str, name: str, text: str, note
     a.data.teams[t].artifacts[k].by = by.clone()
     a.data.teams[t].artifacts[k].at = a.now
     a.data.teams[t].artifacts[k].note = note.clone()
+    while a.data.teams[t].artifacts[k].files.len() < a.data.teams[t].artifacts[k].versions.len() { a.data.teams[t].artifacts[k].files.push("") }
     a.data.teams[t].artifacts[k].versions.push(text.clone())
+    a.data.teams[t].artifacts[k].files.push(file.clone())
     a.event(t, by, "Showed an artifact", "$name v${a.data.teams[t].artifacts[k].versions.len()}", false)
 }
 
@@ -667,11 +771,12 @@ pub fn App.add_role(mut a: App, t: u64, name: str, role: str, job: str, skills: 
     ""
 }
 
-/// The host read the file of an artifact, or could not.
-pub fn App.artifact_read(mut a: App, team: i64, agent: str, name: str, text: Option<str>, note: str) {
+/// The host read the file of an artifact, or could not. `file` is the app's copy of one that is no
+/// text, and `text` then what it says inside.
+pub fn App.artifact_read(mut a: App, team: i64, agent: str, name: str, text: Option<str>, file: str, note: str) {
     let .Some(t) = a.at(team) else { return }
-    if text is .Some(s) { a.show_artifact(t, agent, name, s, note); return }
-    if a.data.teams[t].member(agent) is .Some(i) { a.mail(t, i, "app", "The app could not show `$name`: its file is not there, is over 1 MB or is no text.") }
+    if text is .Some(s) { a.show_artifact(t, agent, name, s, file, note); return }
+    a.report(team, agent, "The app could not show `$name`: its file is not there, is too big or is of a kind the app cannot show.")
 }
 
 /// What one line of a coding agent's output says about its turn being over.
@@ -743,6 +848,27 @@ pub fn App.heard(mut a: App, team: i64, agent: str, line: str) -> Heard {
             return .Done { reply: said }
         }
         _ => {}
+    }
+    .More
+}
+
+/// Takes what an agent that speaks the Agent Client Protocol did.
+pub fn App.told(mut a: App, team: i64, agent: str, move x: Told) -> Heard {
+    let .Some(t) = a.at(team) else { return .More }
+    let .Some(i) = a.data.teams[t].member(agent) else { return .More }
+    a.data.teams[t].agents[i].heard_at = a.now
+    a.dirty = true
+    match move x {
+        .Session(s) => a.data.teams[t].agents[i].session = s
+        .Said(s) => { let (said, _, _) = parse_reply(s); if said != "" { a.trace(t, i, "said", agent, said) } }
+        .Tool { name, what } => a.trace(t, i, "tool", name, what)
+        .Tokens { into, out } => { a.data.teams[t].agents[i].tokens_in += into; a.data.teams[t].agents[i].tokens_out += out }
+        .Done { reply } => {
+            let (said, _, _) = parse_reply(reply)
+            if said != "" { a.trace(t, i, "said", agent, said) }
+            return .Done { reply }
+        }
+        .Broke { why } => return .Broke { why }
     }
     .More
 }

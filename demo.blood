@@ -42,9 +42,9 @@ pub fn demo_data(now: i64, zone: i64) -> Data {
     a.post(0, 1, 2, "The hero is in `hero.html`. The grid is yours now.")
     a.post(0, 2, 0, "The preview needs a Stripe test key. I opened a ticket.")
     let shown = "# Pricing hero, third layout\n\nOne price for each tier. The yearly saving stands beside it.\n\n| Tier | Monthly | Yearly |\n|---|---|---|\n| Starter | $$0 | $$0 |\n| Studio | $$29 | $$24 |\n\n## Checked\n- 375 px wide: no line runs out of its box\n- Contrast: 5.1 to 1 at least"
-    a.show_artifact(0, "designer", "pricing-hero.md", "# Pricing hero, second layout", "")
-    a.show_artifact(0, "designer", "pricing-hero.md", shown, "Ready for your eye.")
-    a.show_artifact(0, "qa", "phone-check.html", "<h1>Phone check</h1>\n<p>All widths pass.</p>", "")
+    a.show_artifact(0, "designer", "pricing-hero.md", "# Pricing hero, second layout", "", "")
+    a.show_artifact(0, "designer", "pricing-hero.md", shown, "", "Ready for your eye.")
+    a.show_artifact(0, "qa", "phone-check.html", "<h1>Phone check</h1>\n<p>All widths pass.</p>", "", "")
     a.now = now - 240
     a.trace(0, 1, "tool", "Read", "src/pricing/hero.html")
     a.trace(0, 1, "tool", "Edit", "src/pricing/hero.css")

@@ -1,4 +1,4 @@
-/// The fifteen screens of a team.
+/// The screens of a team.
 namespace viber
 
 pub fn screen(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
@@ -18,6 +18,7 @@ pub fn screen(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
         .Messages => messages(mut v, l, s, t)
         .Usage => usage(mut v, l, s, t)
         .Webhooks => webhooks(mut v, l, s, t)
+        .Makers => makers(mut v, l, s)
     }
 }
 
@@ -97,8 +98,18 @@ fn node(mut v: ui.View<Msg>, l: Look, s: State, m: Team, i: u64, wide: f32) {
     v.describe_label("Inspect ${x.name}")
 }
 
+fn rich(mut v: ui.View<Msg>, l: Look, text: str, ink: ui.Color) { rich_in(mut v, l, State {}, .None, text, ink) }
+
+/// A paragraph, which can be marked where it has a spot.
+fn words_in(mut v: ui.View<Msg>, l: Look, s: State, at: Option<Spot>, key: str, text: str, size: f32, face: u8, ink: ui.Color, less: f32) {
+    match at {
+        .Some(p) => passage(mut v, l, s, key, Spot { place: "${p.place}:$key", of: p.of, wide: p.wide - less }, text, size, face, ink)
+        .None => para(mut v, key, text, size, face, ink)
+    }
+}
+
 /// Text with the few marks agents write: headings, lists, code and tables keep their lines.
-fn rich(mut v: ui.View<Msg>, l: Look, text: str, ink: ui.Color) {
+fn rich_in(mut v: ui.View<Msg>, l: Look, s: State, at: Option<Spot>, text: str, ink: ui.Color) {
     let lines: Vec<str> = text.replace("\r\n", "\n").split("\n")
     let code = false
     let block = ""
@@ -110,16 +121,16 @@ fn rich(mut v: ui.View<Msg>, l: Look, text: str, ink: ui.Color) {
         let fence = line.trim().starts_with("```")
         let head = !code && line.starts_with("#")
         let table = !code && line.trim().starts_with("|")
-        if (i == lines.len() || fence || head || (table && block == "") || (!code && !table && line.trim() == "")) && words != "" { para(mut v, "p$k", words, 13.0, R, ink); words = ""; k += 1 }
+        if (i == lines.len() || fence || head || (table && block == "") || (!code && !table && line.trim() == "")) && words != "" { words_in(mut v, l, s, at, "p$k", words, 13.0, R, ink, 0.0); words = ""; k += 1 }
         if (i == lines.len() || fence || (!code && !table)) && block != "" {
-            v.col("c$k", ui.Box { style: v.style(ui.Style { bg: .Some(l.subtle), border_w: 1.0, border: .Some(l.border), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) }) }) { mut v => para(mut v, "t", block, 11.5, C, l.ink) }
+            v.col("c$k", ui.Box { style: v.style(ui.Style { bg: .Some(l.subtle), border_w: 1.0, border: .Some(l.border), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) }) }) { mut v => words_in(mut v, l, s, at, "t$k", block, 11.5, C, l.ink, 26.0) }
             block = ""
             k += 1
         }
         i += 1
         if fence { code = !code; continue }
         if code || table { if block != "" { block.push("\n") }; block.push(line); continue }
-        if head { para(mut v, "h$k", line.trim_matches("#").trim(), 14.5, B, ink); k += 1; continue }
+        if head { words_in(mut v, l, s, at, "h$k", line.trim_matches("#").trim(), 14.5, B, ink, 0.0); k += 1; continue }
         if line.trim() == "" { continue }
         if words != "" { words.push("\n") }
         // A list's dash becomes a dot; marks of bold are dropped, since a line has one weight.
@@ -139,11 +150,13 @@ fn chat(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
                 for i in 0..m.chat.len() { bubble(mut v, l, s, m, i, wide) }
                 if m.agents[0].status == "working" { put(mut v, "busy", "${m.agents[0].name} is working…", 11.5, R, l.muted) }
             }
+            quotes(mut v, l, s, 0)
             v.col("write", ui.Box { gap: 8.0, style: v.style(ui.Style { bg: .Some(l.surface), border_w: 1.0, border: .Some(if s.u.chat.on { l.accent } else { l.strong }), radius: 12.0, pad: ui.Insets.xy(12.0, 10.0) }) }) { mut v =>
                 area(mut v, l, s.u.chat, .Chat, if m.single { "Message the agent" } else { "Message the orchestrator, or begin with @agent to reach a role" }, 58.0)
                 rule(mut v, l, "r")
                 v.row("bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    chip(mut v, l, "m", "${m.engine} · ${m.agents[0].model}")
+                    let model = s.a.maker(t, 0).model
+                    chip(mut v, l, "m", "${s.a.maker_name(m.engine)}${if model == "" { "" } else { " · $model" }}")
                     button(mut v, l, "a", "Attach a file", .Ghost, .Attach(.Chat))
                     v.space()
                     button(mut v, l, "go", "Send", .Primary, .Send(.Chat))
@@ -157,14 +170,15 @@ fn bubble(mut v: ui.View<Msg>, l: Look, s: State, m: Team, i: u64, wide: f32) {
     let p = m.chat[i].clone()
     let mine = p.from == "you"
     v.row_ix(i, ui.Box { justify: if mine { .End } else { .Start } }) { mut v =>
-        v.col("m", ui.Box { w: if mine { .Hug } else { .Fixed(wide * 0.84) }, max_w: wide * 0.8, gap: 4.0, align: if mine { .End } else { .Start } }) { mut v =>
+        v.col("m", ui.Box { w: if mine { .Hug } else { .Fixed(wide * 0.8) }, max_w: wide * 0.8, gap: 4.0, align: if mine { .End } else { .Start } }) { mut v =>
             put(mut v, "w", "${if mine { "You" } else { p.from }} · ${hour_of(p.at, s.a.zone)}", 11.0, R, l.muted)
             let st = if mine { ui.Style { bg: .Some(l.ink), radius: 12.0, pad: ui.Insets.xy(13.0, 10.0) } } else { ui.Style { bg: .Some(l.surface), border_w: 1.0, border: .Some(l.border), radius: 12.0, pad: ui.Insets.xy(13.0, 10.0) } }
             // A short message of the user's is as wide as its words.
             let own = v.measure_text(p.text, ui.Font.sized(13.0, R)) + 30.0
             let w = if mine { ui.Sizing.fixed(std.num.min<f32>(own, wide * 0.8)) } else { ui.Sizing.fill() }
             v.col("b", ui.Box { w, gap: 8.0, style: v.style(st) }) { mut v =>
-                if mine { para(mut v, "t", p.text, 13.0, R, l.surface) } else { rich(mut v, l, p.text, l.ink) }
+                if mine { para(mut v, "t", p.text, 13.0, R, l.surface) } else { rich_in(mut v, l, s, .Some(Spot { place: "chat:${m.id}:${p.at}:$i", of: 0, wide: wide * 0.8 - 28.0 }), p.text, l.ink) }
+                for path in p.shown() { picture(mut v, l, s.u, path, path, wide * 0.8 - 30.0, 420.0) }
                 for k in 0..p.charts.len() { bars(mut v, l, "chart$k", p.charts[k]) }
                 // Who has the work now, under the newest answer.
                 if !mine && i + 1 == m.chat.len() { for a in m.agents { if a.name != p.from && a.status == "working" {
@@ -341,22 +355,60 @@ fn artifacts(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
                     if n > 1 { button(mut v, l, "old", "Older", .Ghost, .Version(n - 1)) }
                     if n < x.versions.len() { button(mut v, l, "new", "Newer", .Ghost, .Version(n + 1)) }
                     v.space()
-                    if is_page(x.name) { button(mut v, l, "page", "Open in browser", .Plain, .Page) }
-                    button(mut v, l, "exp", "Export", .Plain, .Export)
+                    let file = x.file(n)
+                    if file != "" { button(mut v, l, "open", "Open", .Plain, .OpenFile(file.clone())); button(mut v, l, "show", "Show in folder", .Plain, .ShowFile(file)) } else {
+                        if is_page(x.name) { button(mut v, l, "page", "Open in browser", .Plain, .Page) } else if !(low_ends(x.name, ".svg")) { button(mut v, l, "word", "Word", .Plain, .Print(true)) }
+                        button(mut v, l, "pdf", "PDF", .Plain, .Print(false))
+                        button(mut v, l, "exp", "Export", .Plain, .Export)
+                    }
                 }
                 put(mut v, "n", x.name, 18.0, B, l.ink)
                 if x.note != "" { para(mut v, "note", x.note, 12.5, R, l.soft) }
                 rule(mut v, l, "r")
-                let low = x.name.lower()
-                let text = lines_of(x.text(n), 400)
-                if low.ends_with(".md") || low.ends_with(".txt") { rich(mut v, l, text, l.ink) } else { para(mut v, "t", text, 11.5, C, l.ink) }
+                // As wide as the card's inside.
+                let wide = v.vp().w - 660.0 - 261.0 - 44.0 - 32.0
+                let spot = Spot { place: "art:${x.id}:$n", of: x.id, wide }
+                show(mut v, l, s, x, n, spot)
             })
-            v.row("c", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                input(mut v, l, s.u, "f", "Comment for ${x.by}", F_COMMENT)
-                button(mut v, l, "go", "Comment", .Primary, .Comment)
+            v.col("say", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                quotes(mut v, l, s, x.id)
+                let count = 0u64
+                for q in s.u.quotes { if q.of == x.id { count += 1 } }
+                v.row("c", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    input(mut v, l, s.u, "f", if count == 0 { "Comment, or drag over a passage" } else { "Anything else for ${x.by}" }, F_COMMENT)
+                    v.on_key(.Enter, ui.Mods {}, .Remark(x.id))
+                    button(mut v, l, "go", if count == 0 { "Comment" } else if count == 1 { "Send 1 comment" } else { "Send $count comments" }, .Primary, .Remark(x.id))
+                }
             }
         } }
     })
+}
+
+fn low_ends(name: str, end: str) -> bool { name.lower().ends_with(end) }
+
+/// What version `n` of an artifact looks like.
+fn show(mut v: ui.View<Msg>, l: Look, s: State, x: Artifact, n: u64, spot: Spot) {
+    let file = x.file(n)
+    let sort = sort_of(if file == "" { x.name } else { file })
+    let text = lines_of(x.text(n), 400)
+    let key = x.sheet(n)
+    if sort == .Picture && file != "" { picture(mut v, l, s.u, "pic", file, spot.wide, 2000.0); return }
+    if key != "" {
+        match s.u.sheets.get_cloned(key) {
+            .Some(list) => {
+                if list.is_empty() { put(mut v, "wait", "Drawing its pages…", 12.5, R, l.muted); return }
+                if list[0] != "!" {
+                    for k in 0..list.len() { v.col("page$k", ui.Box { w: .Hug, style: v.style(ui.Style { border_w: 1.0, border: .Some(l.border), radius: 6.0 }) }) { mut v => picture(mut v, l, s.u, "p", list[k], spot.wide - 2.0, 4000.0) } }
+                    return
+                }
+                para(mut v, "sorry", if sort == .Pdf { "This computer has nothing that draws a PDF's pages, so here is its text." } else { "Chrome or Edge is needed to show how it looks, so here is its text." }, 12.0, R, l.muted)
+            }
+            .None => { put(mut v, "wait", "Drawing its pages…", 12.5, R, l.muted); return }
+        }
+    }
+    if sort == .Film || sort == .Other { para(mut v, "film", "${if sort == .Film { "Press Open to play it" } else { "Press Open to see it" }} with your computer's own program for it.", 12.5, R, l.soft); return }
+    let low = x.name.lower()
+    if file != "" || low.ends_with(".md") || low.ends_with(".txt") { rich_in(mut v, l, s, .Some(spot.clone()), text, l.ink) } else { passage(mut v, l, s, "t", spot, text, 11.5, C, l.ink) }
 }
 
 /// Whether a browser shows the file, and showing is all it does with it.
@@ -530,8 +582,8 @@ fn projects(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
 fn accounts(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
     let m = s.a.data.teams[t].accounts.clone()
     page(mut v, l, "Accounts", .Some(("+ Add Account", .Ask(.Account)))) { mut v =>
-        para(mut v, "note", "Agents see the name, the login and the note. viber-team stores no password, and a 2FA secret stays only until the app closes.", 12.0, R, l.muted)
-        pairs(mut v, m.len(), { mut v, i => thing(mut v, l, "a", m[i].name, m[i].login, m[i].note, { mut v =>
+        para(mut v, "note", "Passwords and 2FA secrets are kept sealed on this computer. Agents are never told them: the app types them into the site they belong to, in a browser profile, when an agent asks for it. An agent that drives that browser could still read the page.", 12.0, R, l.muted)
+        pairs(mut v, m.len(), { mut v, i => thing(mut v, l, "a", m[i].name, "${m[i].login}${if m[i].site == "" { "" } else { " · ${m[i].site}" }}${if m[i].password == "" { "" } else { " · password kept" }}", m[i].note, { mut v =>
             let code: Option<str> = .None
             for (id, secret) in s.u.secrets { if id == m[i].id { code = totp(secret, s.a.now) } }
             match code {
@@ -540,9 +592,10 @@ fn accounts(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
                     put(mut v, "left", "${30 - s.a.now % 30} s", 11.0, R, l.muted)
                     button(mut v, l, "cp", "Copy 2FA", .Plain, .Copy(c.replace(" ", "")))
                 }
-                .None => put(mut v, "k", "No 2FA secret entered", 11.5, R, l.muted)
+                .None => put(mut v, "k", "No 2FA secret", 11.5, R, l.muted)
             }
             v.space()
+            button(mut v, l, "ch", "Change", .Ghost, .Change(.Account, m[i].id))
             button(mut v, l, "x", "Remove", .Ghost, .Remove(.Account, m[i].id))
         }) })
     }
@@ -551,7 +604,7 @@ fn accounts(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
 fn browsers(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
     let m = s.a.data.teams[t].browsers.clone()
     page(mut v, l, "Browser Profiles", .Some(("+ New Profile", .Ask(.Browser)))) { mut v =>
-        para(mut v, "note", "Each profile is a Chrome or Edge of its own. Open it once and sign in; agents that drive a browser are told of its folder.", 12.0, R, l.muted)
+        para(mut v, "note", "Each profile is a Chrome or Edge of its own. Open it once and sign in; agents of this team may then open it and work in it.", 12.0, R, l.muted)
         pairs(mut v, m.len(), { mut v, i => thing(mut v, l, "b", m[i].name, if m[i].folder == "" { "A folder of its own in viber-team's data" } else { m[i].folder }, m[i].note, { mut v =>
             button(mut v, l, "o", "Open", .Plain, .Browse(if m[i].folder == "" { "profile-${m[i].id}" } else { m[i].folder.clone() }))
             v.space()
@@ -583,13 +636,14 @@ fn usage(mut v: ui.View<Msg>, l: Look, s: State, _t: u64) {
                 card(mut v, l, name, { mut v => put(mut v, "n", name, 11.5, R, l.muted); put(mut v, "v", x, 22.0, C, l.ink) })
             }
         }
-        para(mut v, "note", "Spend is what Claude Code reports for each turn; on a subscription you are not billed for it. Codex reports tokens only.", 12.0, R, l.muted)
+        para(mut v, "note", "Spend is what Claude Code reports for each turn; on a subscription you are not billed for it. Codex reports tokens only, and other coding agents tokens at most.", 12.0, R, l.muted)
         for t in s.a.data.teams {
             card(mut v, l, "t${t.id}", { mut v =>
                 v.row("h", ui.Box {}) { mut v => put(mut v, "n", t.title, 13.0, B, l.ink); v.space(); put(mut v, "u", dollars(t.usd()), 13.0, C, l.ink) }
                 for x in t.agents {
                     v.row("a ${x.name}", ui.Box {}) { mut v =>
-                        put(mut v, "n", "${x.name} · ${if x.model == "" { t.model } else { x.model }}", 12.0, R, l.soft)
+                        let model = if x.model == "" { t.model.clone() } else { x.model.clone() }
+                        put(mut v, "n", "${x.name}${if model == "" { "" } else { " · $model" }}", 12.0, R, l.soft)
                         v.space()
                         put(mut v, "u", "${thousands(x.tokens_in)} in · ${thousands(x.tokens_out)} out · ${dollars(x.usd)}", 11.5, C, l.muted)
                     }
@@ -617,5 +671,39 @@ fn webhooks(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
                 }
             })
         }
+    }
+}
+
+/// What can run an agent: the coding agents on this computer, the user's profiles, and the model
+/// that looks at pictures.
+fn makers(mut v: ui.View<Msg>, l: Look, s: State) {
+    page(mut v, l, "Coding Agents", .Some(("+ New Profile", .Ask(.Profile)))) { mut v =>
+        card(mut v, l, "found", { mut v =>
+            put(mut v, "h", "On this computer", 13.0, B, l.ink)
+            let (here, not) = ("", "")
+            for k in kinds() {
+                if k.id == "acp" { continue }
+                if s.a.found.contains(k.id) { if here != "" { here.push(", ") }; here.push(k.name) } else { if not != "" { not.push(", ") }; not.push(k.name) }
+            }
+            para(mut v, "a", if here == "" { "None was found. Install one and sign in to it once, then open this app again." } else { here }, 12.5, R, l.ink)
+            para(mut v, "b", "Also known to the app: $not. Any other that speaks the Agent Client Protocol works through a profile.", 11.5, R, l.muted)
+        })
+        card(mut v, l, "vision", { mut v =>
+            let x = s.a.data.vision.clone()
+            put(mut v, "h", "Vision model", 13.0, B, l.ink)
+            para(mut v, "a", if x.model == "" { "None. Agents whose own model cannot look at pictures can ask one set here." } else { "${x.model} at ${x.address()}${if x.key == "" { ", without a key" } else { "" }}" }, 12.0, R, l.soft)
+            v.row("acts", ui.Box { gap: 6.0 }) { mut v =>
+                button(mut v, l, "ch", if x.model == "" { "Set one" } else { "Change" }, .Plain, .Change(.Vision, 0))
+                if x.model != "" { button(mut v, l, "x", "Remove", .Ghost, .Remove(.Vision, 0)) }
+            }
+        })
+        put(mut v, "p", "Profiles", 13.0, B, l.ink)
+        let m = s.a.data.profiles.clone()
+        if m.is_empty() { nothing(mut v, l, "A profile is a coding agent with another sign-in, program, environment or model. Teams and agents pick it by its name.") }
+        pairs(mut v, m.len(), { mut v, i => thing(mut v, l, "p", m[i].name, kind_of(m[i].kind).name, "${if m[i].program == "" { "" } else { "${m[i].program} ${m[i].args} " }}${if m[i].model == "" { "The team's model" } else { m[i].model }}${if m[i].effort == "" { "" } else { ", ${m[i].effort} effort" }}${if m[i].home == "" { "" } else { ", signed in at ${m[i].home}" }}${if m[i].env == "" { "" } else { ", own environment" }}", { mut v =>
+            v.space()
+            button(mut v, l, "ch", "Change", .Ghost, .Change(.Profile, m[i].id))
+            button(mut v, l, "x", "Remove", .Ghost, .Remove(.Profile, m[i].id))
+        }) })
     }
 }

@@ -1,0 +1,156 @@
+/// Typing what the user keeps in the app into a page of a browser profile. The app speaks to the
+/// browser itself, over the port it opened for this computer only, so that the agent that asks for
+/// it is never given the words.
+namespace viber
+
+struct Wire { fd: std.os.Fd, got: std.bytes.Bytes, id: i64 }
+
+/// How long the browser may take over one answer, in milliseconds.
+priv const PATIENCE: u64 = 3000
+
+/// Where the browser of a profile listens: its port and its address there.
+priv fn port_of(folder: str) -> Option<(u16, str)> needs { std.sys.Fs } {
+    let .Some(text) = read_text("$folder/DevToolsActivePort") else { return .None }
+    let lines: Vec<str> = text.trim().split("\n")
+    if lines.len() != 2 { return .None }
+    let n = std.num.parse_i64(lines[0].trim()) ?? 0
+    if n < 1 || n > 65535 || !lines[1].starts_with("/devtools/") { return .None }
+    .Some((n.to_u16(), lines[1].trim()))
+}
+
+/// Reads until `enough` says there is enough, or time is up.
+priv fn Wire.read(mut w: Wire, enough: |std.bytes.Bytes| -> bool) -> bool needs { std.sys.Net, std.sys.Clock } {
+    for _ in 0..PATIENCE / 5 {
+        while true {
+            match try std.sys.Net.recv_upto(w.fd, mut w.got, 65536) {
+                .Ok(n) => if n == 0 { return enough(w.got) }
+                .Err(e) => { if !(e.kind is .WouldBlock) { return false }; break }
+            }
+        }
+        if enough(w.got) { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+/// Where the first frame's data begins and ends, once all of it is there.
+fn frame_of(b: std.bytes.Bytes) -> Option<(u64, u64)> {
+    if b.len() < 2 { return .None }
+    let n = (b.byte(1) & 127).to_u64()
+    let at = 2u64
+    if n > 125 {
+        let k = if n == 126 { 2u64 } else { 8u64 }
+        if b.len() < 2 + k { return .None }
+        n = 0
+        for i in 0..k { n = n << 8 | b.byte(2 + i).to_u64() }
+        at = 2 + k
+    }
+    if n > 33_554_432 || b.len() < at + n { .None } else { .Some((at, at + n)) }
+}
+
+/// Asks the browser for something and waits for its answer.
+priv fn Wire.call(mut w: Wire, method: str, params: str, session: str) -> Option<std.json.Value> needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    w.id += 1
+    let text = "{\"id\":${w.id},\"method\":${quoted(method)},\"params\":$params${if session == "" { "" } else { ",\"sessionId\":${quoted(session)}" }}}"
+    let .Ok(mask) = move try std.sys.Random.bytes(4) else { return .None }
+    let f = std.bytes.Bytes.new()
+    let b = std.bytes.of_str(text)
+    f.push_byte(129)
+    if b.len() < 126 { f.push_byte(128 + b.len().to_u8()) } else if b.len() < 65536 { f.push_byte(254); f.push_u16_be(b.len().to_u16()) } else { f.push_byte(255); f.push_u64_be(b.len()) }
+    f.push_bytes(mask)
+    for i in 0..b.len() { f.push_byte(b[i] ^ mask[i % 4]) }
+    let _ = try std.sys.Net.set_nonblocking(w.fd, false)
+    let sent = (try std.sys.Net.send(w.fd, f.view_of())) is .Ok(_)
+    let _ = try std.sys.Net.set_nonblocking(w.fd, true)
+    if !sent { return .None }
+    // Events come in between, and are nothing to this.
+    for _ in 0..200u64 {
+        if !w.read({ b => !(frame_of(b) is .None) }) { return .None }
+        let .Some((from, to)) = frame_of(w.got) else { return .None }
+        let said = std.text.from_utf8_lossy(w.got.view_range(from, to))
+        w.got.consume(to)
+        if (try std.json.Value.parse(said)) is .Ok(x) && x.get_view("id") is .Some(id) && (id.as_i64() ?? 0) == w.id { return .Some(x) }
+    }
+    .None
+}
+
+/// Types `text` into the page of `site` that the browser of the profile in `folder` shows. Returns
+/// `ok`, or why not: `closed`, `page`, `field`.
+pub fn fill_in(folder: str, site: str, what: str, text: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let .Some((port, path)) = port_of(folder) else { return "closed" }
+    let .Ok(fd) = move try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) else { return "closed" }
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let w = Wire { fd: move fd, got: std.bytes.Bytes.new(), id: 0 }
+    let said = w.type_in(port, path, site, what, text)
+    let Wire { fd, .. } = move w
+    std.sys.Net.close_quiet(move fd)
+    said
+}
+
+priv fn Wire.type_in(mut w: Wire, port: u16, path: str, site: str, what: str, text: str) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let .Ok(key) = move try std.sys.Random.bytes(16) else { return "closed" }
+    let hello = "GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${std.enc.base64_str(key, .Standard)}\r\n\r\n"
+    if !((try std.sys.Net.send(w.fd, hello)) is .Ok(_)) { return "closed" }
+    if !w.read({ b => std.text.from_utf8_lossy(b.view_of()).contains("\r\n\r\n") }) { return "closed" }
+    let head = std.text.from_utf8_lossy(w.got.view_of())
+    if !head.starts_with("HTTP/1.1 101") { return "closed" }
+    w.got.consume((head.find("\r\n\r\n") catch { _ => return "closed" }) + 4)
+    let .Some(all) = w.call("Target.getTargets", "{}", "") else { return "closed" }
+    let .Some(list) = at_path(all, ["result", "targetInfos"]) else { return "closed" }
+    let best = "page"
+    for k in 0..list.len() {
+        let .Some(x) = list.at_view(k) else { continue }
+        if word(x, "type") != "page" || !on_site(word(x, "url"), site) { continue }
+        let .Some(got) = w.call("Target.attachToTarget", "{\"targetId\":${quoted(word(x, "targetId"))},\"flatten\":true}", "") else { continue }
+        let session = word_at(got, "result", "sessionId")
+        if session == "" { continue }
+        // The page may have moved on since, so the script looks at its address again.
+        let script = "($TYPE_IN)(${quoted(site)},${quoted(what)},${quoted(text)})"
+        let said = match w.call("Runtime.evaluate", "{\"expression\":${quoted(script)},\"returnByValue\":true,\"userGesture\":true}", session) {
+            .Some(y) => match at_path(y, ["result", "result", "value"]) { .Some(z) => z.as_str() ?? "", .None => "" }
+            .None => ""
+        }
+        let _ = w.call("Target.detachFromTarget", "{\"sessionId\":${quoted(session)}}", "")
+        if said == "ok" { return "ok" }
+        if said == "field" { best = "field" }
+    }
+    best
+}
+
+/// Whether a page's address is on `site` or under it, and safe from others on the way.
+pub fn on_site(url: str, site: str) -> bool {
+    if site == "" { return false }
+    let secure = url.starts_with("https://")
+    if !secure && !url.starts_with("http://") { return false }
+    let rest: str = url[if secure { 8 } else { 7 }..].clone()
+    let parts: Vec<str> = rest.replace("?", "/").replace("#", "/").split("/")
+    // What comes before an @ is a name to sign in with, and not the host.
+    if parts[0].contains("@") { return false }
+    let host = parts[0].lower()
+    let bare: Vec<str> = host.split(":")
+    if !secure && bare[0] != "localhost" && bare[0] != "127.0.0.1" { return false }
+    host == site || bare[0] == site || bare[0].ends_with(".$site")
+}
+
+/// Run in the page. A password goes only into a field that hides it.
+priv const TYPE_IN: str = """
+(site, what, text) => {
+  const host = location.hostname, near = host === 'localhost' || host === '127.0.0.1'
+  if (!(host === site || location.host === site || host.endsWith('.' + site))) return 'page'
+  if (location.protocol !== 'https:' && !near) return 'page'
+  const plain = ['text', 'email', 'tel', 'number', 'search', 'url']
+  const where = {
+    password: 'input[type=password]',
+    login: 'input[autocomplete~=username],input[type=email],input[name*=user i],input[name*=login i],input[name*=email i]',
+    code: 'input[autocomplete~=one-time-code],input[name*=otp i],input[name*=totp i],input[name*=code i]'
+  }[what]
+  const ok = e => e && e.tagName === 'INPUT' && !e.disabled && !e.readOnly && (what === 'password' ? e.type === 'password' : plain.includes(e.type) || what === 'code' && e.type === 'password' && e.matches(where))
+  let e = document.activeElement
+  // The field the last secret went into may still have the cursor.
+  if (!ok(e) || e.value && !e.matches(where)) e = [...document.querySelectorAll(where)].find(x => ok(x) && x.getClientRects().length)
+  if (!e) return 'field'
+  e.focus()
+  try { e.select() } catch {}
+  return document.execCommand('insertText', false, text) ? 'ok' : 'field'
+}
+"""
