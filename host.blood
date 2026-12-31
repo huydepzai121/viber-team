@@ -39,12 +39,16 @@ pub enum Chore {
 /// How an errand ended: what it was for, whether it went well, and what the program said.
 pub struct Done { pub what: Chore, pub ok: bool, pub out: str, pub err: str }
 
+/// A coding agent that is being asked what it offers.
+struct Asking { id: str, child: std.sys.IoChild, survey: Survey, left: std.bytes.Bytes, out: std.bytes.Bytes, err: std.bytes.Bytes, until: i64 }
+
 struct Call { fd: std.os.Fd, got: std.bytes.Bytes, since: i64 }
 
 pub struct Host {
     priv jobs: Vec<Job>
     priv leaving: Vec<Leaving>
     priv errands: Vec<Errand>
+    priv askings: Vec<Asking>
     priv calls: Vec<Call>
     /// The port webhooks are heard on, if one could be opened.
     priv ears: Vec<std.os.Fd>
@@ -54,7 +58,7 @@ pub struct Host {
 }
 
 pub fn Host.new() -> Host {
-    Host { jobs: Vec.new_linear<Job>(), leaving: Vec.new_linear<Leaving>(), errands: Vec.new_linear<Errand>(), calls: Vec.new_linear<Call>(), ears: Vec.new_linear<std.os.Fd>(), fake: "", skills_dir: "" }
+    Host { jobs: Vec.new_linear<Job>(), leaving: Vec.new_linear<Leaving>(), errands: Vec.new_linear<Errand>(), askings: Vec.new_linear<Asking>(), calls: Vec.new_linear<Call>(), ears: Vec.new_linear<std.os.Fd>(), fake: "", skills_dir: "" }
 }
 
 pub fn Host.running(h: Host) -> u64 { h.jobs.len_linear() }
@@ -92,7 +96,7 @@ pub fn turn_args(engine: str, model: str, effort: str, session: str, permission:
         if permission == "bypassPermissions" { a.push("--dangerously-bypass-approvals-and-sandbox") } else { a.push("-s"); a.push("workspace-write") }
         // Claude's models mean nothing to Codex, which then takes its own default.
         if m != "" && !own { a.push("-m"); a.push(m) }
-        if e != "" { a.push("--effort"); a.push(if e == "max" { "high" } else { e }) }
+        if e != "" { a.push("--effort"); a.push(e) }
         if s != "" { a.push("resume"); a.push(s) }
         a.push("-")
         return a
@@ -169,17 +173,11 @@ fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
 pub fn Host.start(mut h: Host, move run: Run, env: str, permission: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let p = run.maker.clone()
     let kind = kind_of(p.kind)
-    if !(std.sys.Fs.exists(run.folder) catch { _ => false }) { return "The project folder ${run.folder} is not there. Change it in Team Settings." }
-    let wanted = if p.program != "" { p.program.clone() } else { kind.program.clone() }
-    let program = if h.fake != "" { h.fake.clone() } else { find_program(wanted) }
-    // A profile may name a program by its whole path.
-    if program == "" && wanted != "" && (std.sys.Fs.exists(wanted) catch { _ => false }) { program = wanted.clone() }
-    if program == "" { return "${kind.name} was not found${if wanted == "" { "" } else { " as `$wanted`" }}. Install it and sign in, then start this agent over." }
     let free = permission == "bypassPermissions"
-    let args: Vec<str> = []
-    let own: Vec<str> = env.replace("\r", "").split("\n")
-    own.retain({ x => x.trim() != "" && x.contains("=") })
-    if p.home != "" && kind.home != "" { if kind.home.starts_with("-") { args.push(kind.home.clone()); args.push(p.home.clone()) } else { own.push("${kind.home}=${p.home}") } }
+    if !(std.sys.Fs.exists(run.folder) catch { _ => false }) { return "The project folder ${run.folder} is not there. Change it in Team Settings." }
+    let (program, wanted) = h.program_of(p)
+    if program == "" { return "${kind.name} was not found${if wanted == "" { "" } else { " as `$wanted`" }}. Install it and sign in, then start this agent over." }
+    let (args, own) = lead(p, env)
     if kind.is_acp() {
         for x in split_args(if p.args == "" { kind.args } else { p.args }) { args.push(x.clone()) }
         if free && kind.free != "" { args.push(kind.free.clone()) }
@@ -204,6 +202,111 @@ pub fn Host.start(mut h: Host, move run: Run, env: str, permission: str) -> str 
     ""
 }
 
+/// The program a profile runs, or nothing when it is not there, and the name it was looked for by.
+fn Host.program_of(h: Host, p: Profile) -> (str, str) needs { std.sys.Env, std.sys.Fs } {
+    let wanted = if p.program != "" { p.program.clone() } else { kind_of(p.kind).program }
+    if h.fake != "" { return (h.fake.clone(), wanted) }
+    let program = find_program(wanted)
+    // A profile may name a program by its whole path.
+    if program == "" && wanted != "" && (std.sys.Fs.exists(wanted) catch { _ => false }) { program = wanted.clone() }
+    (program, wanted)
+}
+
+/// The arguments a profile's agent begins with, and what its environment has of its own.
+fn lead(p: Profile, env: str) -> (Vec<str>, Vec<str>) {
+    let kind = kind_of(p.kind)
+    let args: Vec<str> = []
+    let own: Vec<str> = env.replace("\r", "").split("\n")
+    own.retain({ x => x.trim() != "" && x.contains("=") })
+    if p.home != "" && kind.home != "" { if kind.home.starts_with("-") { args.push(kind.home.clone()); args.push(p.home.clone()) } else { own.push("${kind.home}=${p.home}") } }
+    (args, own)
+}
+
+/// Asks a coding agent what it offers. Returns why it could not, or nothing. `folder` is where the
+/// session is opened that some agents need for it.
+pub fn Host.survey(mut h: Host, id: str, p: Profile, env: str, folder: str, now: i64) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let kind = kind_of(p.kind)
+    if h.fake != "" { return "A stand-in runs in place of the coding agents." }
+    let (program, wanted) = h.program_of(p)
+    if program == "" { return "${kind.name} was not found${if wanted == "" { "" } else { " as `$wanted`" }}. Install it and sign in, then ask again." }
+    let (args, own) = lead(p, env)
+    if kind.is_acp() { for x in split_args(if p.args == "" { kind.args } else { p.args }) { args.push(x.clone()) } } else { for x in split_args(p.args) { args.push(x.clone()) }; for x in survey_args(kind.id) { args.push(x.clone()) } }
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let c = command_of(program, args)
+    c.cwd = folder.clone()
+    if own.len() > 0 { c.env = .Some(environment(own)) }
+    let child = match move try std.sys.spawn_io(c, std.sys.SpawnOptions.piped()) {
+        .Ok(x) => move x
+        .Err(e) => return "$program could not be started: ${e.kind.message()}"
+    }
+    h.askings.push_linear(Asking { id: id.clone(), child: move child, survey: Survey.begin(kind.id, folder), left: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), until: now + 60 })
+    ""
+}
+
+/// Goes on with the coding agents that are being asked.
+fn Host.inquire(mut h: Host, mut a: App) -> bool needs { std.sys.Process } {
+    let news = false
+    let kept = Vec.new_linear<Asking>()
+    while h.askings.len_linear() > 0 {
+        let .Ok(x) = move try h.askings.pop_linear() else { break }
+        let answer: Option<Roster> = .None
+        if x.survey.out != "" { x.left.push_str(x.survey.out); x.survey.out = "" }
+        if x.left.len() > 0 {
+            match try x.child.write_some(x.left.view_of()) {
+                .Ok(n) => x.left.consume(n)
+                .Err(e) => if !(e.kind is .WouldBlock) && !(e.kind is .TimedOut) { x.left.clear() }
+            }
+        }
+        let ended = false
+        for _ in 0..64u64 {
+            match try x.child.read_stdout_within(mut x.out, 0) {
+                .Ok(n) => if n == 0 { ended = true; break }
+                .Err(e) => { if !(e.kind is .TimedOut) && !(e.kind is .WouldBlock) { ended = true }; break }
+            }
+        }
+        if x.err.len() < 65536 { let _ = try x.child.read_stderr_within(mut x.err, 0) }
+        for line in take_lines(mut x.out, ended) { if answer is .None { answer = x.survey.line(line) } }
+        if answer is .None && (ended || a.now > x.until) {
+            let why = tail_of(x.err)
+            answer = .Some(Roster { state: .Failed, why: if !ended { "It gave no answer within a minute." } else if why == "" { "It ended without an answer." } else { why } })
+        }
+        match move answer {
+            .Some(r) => {
+                news = true
+                a.surveyed(x.id, move r)
+                let Asking { child, .. } = move x
+                child.close_stdin()
+                h.leaving.push_linear(Leaving { child: move child, until: a.now + 4 })
+            }
+            .None => kept.push_linear(move x)
+        }
+    }
+    while kept.len_linear() > 0 { let .Ok(x) = move try kept.pop_linear() else { break }; h.askings.push_linear(move x) }
+    end_askings(move kept)
+    news
+}
+
+/// Takes the whole lines out of what was read, and the last one too once there is no more to come.
+fn take_lines(mut b: std.bytes.Bytes, ended: bool) -> Vec<str> {
+    let lines: Vec<str> = []
+    let (from, i) = (0u64, 0u64)
+    while i < b.len() {
+        if b.byte(i) == 10u8 { lines.push(std.text.from_utf8_lossy(b.view_range(from, i))); from = i + 1 }
+        i += 1
+    }
+    b.consume(from)
+    if ended && b.len() > 0 { lines.push(std.text.from_utf8_lossy(b.view_of())) }
+    lines
+}
+
+/// The end of what a program complained of, which is where it says what went wrong.
+fn tail_of(b: std.bytes.Bytes) -> str {
+    let all = std.text.from_utf8_lossy(b.view_of())
+    let why = all.trim().clone()
+    if why.len() > 600 { let at = why.len() - 600; while !why.is_char_boundary(at) { at += 1 }; why = why[at..].clone() }
+    why
+}
+
 /// Ends the turn of an agent, if it is in one.
 pub fn Host.halt(mut h: Host, team: i64, agent: str) needs { std.sys.Process } {
     let kept = Vec.new_linear<Job>()
@@ -217,6 +320,10 @@ pub fn Host.halt(mut h: Host, team: i64, agent: str) needs { std.sys.Process } {
 
 priv fn end_jobs(move jobs: Vec<Job>) needs { std.sys.Process } {
     Vec.drain_with<Job>(move jobs, { move j: Job => let Job { child, .. } = move j; child.abort() })
+}
+
+priv fn end_askings(move list: Vec<Asking>) needs { std.sys.Process } {
+    Vec.drain_with<Asking>(move list, { move x: Asking => let Asking { child, .. } = move x; child.abort() })
 }
 
 priv fn end_leaving(move list: Vec<Leaving>) needs { std.sys.Process } {
@@ -284,7 +391,8 @@ fn Host.sweep(mut h: Host, now: i64) needs { std.sys.Process } {
 
 /// Ends everything that runs, as the app closes.
 pub fn Host.close(move h: Host) needs { std.sys.Process, std.sys.Net } {
-    let Host { jobs, leaving, errands, calls, ears, .. } = move h
+    let Host { jobs, leaving, errands, askings, calls, ears, .. } = move h
+    end_askings(move askings)
     end_errands(move errands)
     end_jobs(move jobs)
     end_leaving(move leaving)
@@ -304,6 +412,7 @@ pub fn Host.poll(mut h: Host, mut a: App) -> bool needs { std.sys.Process, std.s
     }
     while kept.len_linear() > 0 { let .Ok(j) = move try kept.pop_linear() else { break }; h.jobs.push_linear(move j) }
     end_jobs(move kept)
+    if h.inquire(mut a) { news = true }
     h.sweep(a.now)
     h.hear(mut a) || news
 }
@@ -327,16 +436,7 @@ fn Job.poll(mut j: Job, mut a: App) -> (bool, bool) needs { std.sys.Process } {
             .Err(e) => { if !(e.kind is .TimedOut) && !(e.kind is .WouldBlock) { ended = true }; break }
         }
     }
-    let from = 0u64
-    let i = 0u64
-    let lines: Vec<str> = []
-    while i < j.out.len() {
-        if j.out.byte(i) == 10u8 { lines.push(std.text.from_utf8_lossy(j.out.view_range(from, i))); from = i + 1 }
-        i += 1
-    }
-    j.out.consume(from)
-    if ended && j.out.len() > 0 { lines.push(std.text.from_utf8_lossy(j.out.view_of())) }
-    for line in lines {
+    for line in take_lines(mut j.out, ended) {
         said = true
         let heard: Vec<Heard> = []
         if j.speaks { for x in move j.talk.line(line) { heard.push(a.told(j.team, j.agent, move x)) } } else { heard.push(a.heard(j.team, j.agent, line)) }
@@ -350,10 +450,7 @@ fn Job.poll(mut j: Job, mut a: App) -> (bool, bool) needs { std.sys.Process } {
     }
     if j.err.len() < 65536 { let _ = try j.child.read_stderr_within(mut j.err, 0) }
     if ended {
-        let all = std.text.from_utf8_lossy(j.err.view_of())
-        let why = all.trim().clone()
-        // The end of it is where a program says what went wrong.
-        if why.len() > 600 { let at = why.len() - 600; while !why.is_char_boundary(at) { at += 1 }; why = why[at..].clone() }
+        let why = tail_of(j.err)
         a.finish(j.team, j.agent, "", if why == "" { "The coding agent ended without an answer." } else { why.clone() })
     }
     (ended, said)

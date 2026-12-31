@@ -94,7 +94,14 @@ pub fn App.briefing(a: App, at: u64, i: u64) -> str {
         out.push("${FOR_ORCHESTRATOR.trim()}\n")
         let names = ""
         for (id, name) in a.makers() { if names != "" { names.push(", ") }; names.push("`$id`${if id == name { "" } else { " ($name)" }}") }
-        out.push("\nThe coding agents there are: $names. With one other than Claude Code, `model` may be the full name of any model it has.\n\n")
+        out.push("\nThe coding agents there are: $names. With one other than Claude Code, `model` may be the full name of any model it has.\n")
+        let r = a.roster(t.engine) ?? Roster {}
+        if r.models.len() > 0 {
+            let list = ""
+            for k in 0..r.models.len() { if k == 16 { break }; if list != "" { list.push(", ") }; list.push("`${r.models[k].value}`") }
+            out.push("\nWithout an `engine`, `model` is one of these: $list${if r.models.len() > 16 { " and ${r.models.len() - 16} more" } else { "" }}.\n")
+        }
+        out.push("\n")
     }
     if !t.single { out.push("${FOR_TEAM.trim()}\n") }
     if head || t.single { out.push("${FOR_SPEAKER.trim()}\n") }

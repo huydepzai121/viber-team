@@ -17,6 +17,7 @@ viber-team is written in [Blood](https://github.com/anomalyco/blood), without a 
 - **Skills:** 41 skills come with the app, and the orchestrator picks from them. Your own go into `~/.viber-team/skills/<name>/SKILL.md` and win over one of the same name.
 - **Board, tickets, artifacts, activity:** what is being done, what needs you, what was made, and what happened while you were away.
 - **Artifacts in the window:** text, pages, pictures, PDF and Word files, each with its versions. Drag over a passage, there or in the chat, to comment on just that part. Text artifacts can be written out as PDF or Word.
+- **Models from the agent itself:** Team Settings asks the coding agent which models and efforts it has, says when it still wants a sign-in, and lets you search and pick, for the orchestrator and for the others.
 - **Coding agents and profiles:** a profile is a coding agent with its own sign-in, program, environment, model or effort. The orchestrator can give each agent another one. A vision model can look at pictures for agents that cannot.
 - **Sign-ins:** passwords and 2FA secrets are kept encrypted. An agent asks the app to type one into the sign-in page of its site, and is not told it.
 - **Meetings, schedules, reminders, webhooks:** agents meet in rounds, work starts at a set time, and a `POST` to an address on your computer wakes an agent.

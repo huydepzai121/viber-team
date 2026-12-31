@@ -74,3 +74,16 @@ pub fn demo_data(now: i64, zone: i64) -> Data {
     for k in 0..n { if k + 4 < n { a.data.teams[0].events[k].unread = false } }
     a.data
 }
+
+pub fn demo_roster(id: str) -> Roster {
+    let all: Vec<str> = ["low", "medium", "high", "xhigh", "max"]
+    match id {
+        "claude" => Roster { state: .Ready, usual: "Opus, for complex work", efforts: all.clone(), models: [
+            Offer { value: "opus", name: "Opus", about: "For complex work and everyday tasks", efforts: all.clone() }
+            Offer { value: "sonnet", name: "Sonnet", about: "Most efficient for simpler tasks", efforts: all.clone() }
+            Offer { value: "haiku", name: "Haiku", about: "Fastest for quick answers", efforts: ["low", "medium", "high"] }
+        ] }
+        "antigravity" => Roster { state: .Failed, why: "Not signed in. Run it once in a terminal and sign in there." }
+        _ => Roster { state: .Ready, usual: "Large", models: [Offer { value: "large", name: "Large" }, Offer { value: "small", name: "Small" }] }
+    }
+}

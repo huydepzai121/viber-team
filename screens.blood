@@ -680,12 +680,20 @@ fn makers(mut v: ui.View<Msg>, l: Look, s: State) {
     page(mut v, l, "Coding Agents", .Some(("+ New Profile", .Ask(.Profile)))) { mut v =>
         card(mut v, l, "found", { mut v =>
             put(mut v, "h", "On this computer", 13.0, B, l.ink)
-            let (here, not) = ("", "")
+            let not = ""
+            if s.a.found.is_empty() { para(mut v, "a", "None was found. Install one and sign in to it once, then open this app again.", 12.5, R, l.ink) }
             for k in kinds() {
                 if k.id == "acp" { continue }
-                if s.a.found.contains(k.id) { if here != "" { here.push(", ") }; here.push(k.name) } else { if not != "" { not.push(", ") }; not.push(k.name) }
+                if !s.a.found.contains(k.id) { if not != "" { not.push(", ") }; not.push(k.name); continue }
+                v.row("k ${k.id}", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.col("n", ui.Box { gap: 1.0 }) { mut v =>
+                        put(mut v, "n", k.name, 12.5, M, l.ink)
+                        if s.a.roster(k.id) is .Some(r) { standing(mut v, l, r, 2) } else { put(mut v, "s", "Not asked yet", 11.0, R, l.muted) }
+                    }
+                    let busy = match s.a.roster(k.id) { .Some(r) => r.state == .Now, .None => false }
+                    if !busy { button(mut v, l, "ask", "Check", .Plain, .Again(k.id.clone())) }
+                }
             }
-            para(mut v, "a", if here == "" { "None was found. Install one and sign in to it once, then open this app again." } else { here }, 12.5, R, l.ink)
             para(mut v, "b", "Also known to the app: $not. Any other that speaks the Agent Client Protocol works through a profile.", 11.5, R, l.muted)
         })
         card(mut v, l, "vision", { mut v =>

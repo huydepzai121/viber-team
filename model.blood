@@ -299,6 +299,8 @@ pub enum Want {
     Fill { team: i64, agent: str, account: i64, what: str, folder: str }
     /// Open a browser profile.
     Browse { folder: str }
+    /// Ask a coding agent what models it offers.
+    Survey { id: str }
 }
 
 /// A skill of the catalogue: its folder's name, what it is for, and its file.
@@ -312,6 +314,8 @@ pub struct App {
     pub dir: str = ""
     /// The ids of the coding agents found on this computer.
     pub found: Vec<str> = []
+    /// What the coding agents that were asked offer.
+    pub rosters: Vec<Roster> = []
     pub wants: Vec<Want> = []
     /// What the user should hear of while they look elsewhere: a title and a text.
     pub tells: Vec<(str, str)> = []

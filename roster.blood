@@ -1,0 +1,203 @@
+/// What a coding agent offers to run with: its models, and how hard each can think. The app asks the
+/// agent itself, since only it knows what the user's sign-in gives. `Survey` holds that one talk; it
+/// is given the lines that came and says what to write back, and starts no process.
+namespace viber
+
+/// A model a coding agent offers, with the efforts it takes, if the agent tells them apart by model.
+pub struct Offer { pub value: str, pub name: str, pub about: str = "", pub efforts: Vec<str> = [] }
+
+@derive(Copy, Eq)
+pub enum Asked { Now, Ready, Failed }
+
+pub struct Roster {
+    /// The coding agent's id, or its profile's name.
+    pub id: str = ""
+    pub state: Asked = .Now
+    /// Why it could not say, if it could not.
+    pub why: str = ""
+    /// What it runs with when nothing is chosen.
+    pub usual: str = ""
+    pub models: Vec<Offer> = []
+    pub efforts: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+priv enum Way { Claude, Codex, Protocol }
+
+pub struct Survey {
+    priv way: Way = .Protocol
+    priv folder: str = ""
+    /// How the agent says one signs in to it.
+    priv door: str = ""
+    /// Lines to write to the agent.
+    pub out: str = ""
+}
+
+/// The arguments that make a coding agent answer a survey, for those that are not of the protocol.
+pub fn survey_args(kind: str) -> Vec<str> {
+    if kind == "codex" { ["app-server"] } else { ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"] }
+}
+
+pub fn Survey.begin(kind: str, folder: str) -> Survey {
+    let me = "\"clientInfo\":{\"name\":\"viber-team\",\"title\":\"viber-team\",\"version\":\"0.1.0\"}"
+    match kind {
+        "claude" => Survey { way: .Claude, out: "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}\n" }
+        "codex" => Survey { way: .Codex, out: "{\"id\":1,\"method\":\"initialize\",\"params\":{$me}}\n{\"method\":\"initialized\",\"params\":{}}\n{\"id\":2,\"method\":\"model/list\",\"params\":{}}\n" }
+        _ => Survey { folder: folder.clone(), out: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},$me}}\n" }
+    }
+}
+
+/// Reads one line. The answer is there once the agent has told all it has to.
+pub fn Survey.line(mut q: Survey, line: str) -> Option<Roster> {
+    let .Ok(x) = try std.json.Value.parse(line) else { return .None }
+    if q.way == .Claude {
+        if word(x, "type") != "control_response" { return .None }
+        let r = Roster { state: .Ready }
+        let .Some(list) = at_path(x, ["response", "response", "models"]) else { return .Some(failed("This version of Claude Code does not list its models. Update it, or type a model's name.")) }
+        for k in 0..list.len() {
+            let .Some(m) = list.at_view(k) else { continue }
+            let o = Offer { value: word(m, "value"), name: word(m, "displayName"), about: word(m, "description"), efforts: words_under(m.to_owned(), "supportedEffortLevels", "") }
+            if o.value == "default" { r.usual = o.about.clone(); r.efforts = o.efforts.clone() } else { r.models.push(move o) }
+        }
+        return .Some(move r)
+    }
+    // An agent may ask something itself; the app has nothing to lend it here.
+    if word(x, "method") != "" {
+        if q.way == .Protocol && x.get_view("id") is .Some(id) { q.out.push("{\"jsonrpc\":\"2.0\",\"id\":${std.json.encode<std.json.Value>(id.to_owned())},\"error\":{\"code\":-32601,\"message\":\"Not supported\"}}\n") }
+        return .None
+    }
+    let n = match x.get_view("id") { .Some(id) => id.as_i64() ?? 0, .None => 0 }
+    if x.get_view("error") is .Some(e) {
+        let code = match e.get_view("code") { .Some(c) => c.as_i64() ?? 0, .None => 0 }
+        let said = word(e, "message")
+        // The protocol's own number for one who has not signed in.
+        if code == -32000 { return .Some(failed("Not signed in. ${if q.door == "" { "Run it once in a terminal and sign in there." } else { "${q.door}." }}${if said == "" || said.lower().contains("authentication required") { "" } else { " It said: $said" }}")) }
+        return .Some(failed(if said == "" { "It answered with an error." } else { said }))
+    }
+    if n == 1 {
+        if q.way == .Protocol {
+            if at_path(x, ["result", "authMethods"]) is .Some(list) && list.at_view(0) is .Some(m) { let how = word(m, "description"); q.door = how.trim_matches(".").clone() }
+            q.out.push("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":${quoted(q.folder)},\"mcpServers\":[]}}\n")
+        }
+        return .None
+    }
+    if n != 2 { return .None }
+    let r = Roster { state: .Ready }
+    if q.way == .Codex {
+        if at_path(x, ["result", "data"]) is .Some(list) {
+            for k in 0..list.len() {
+                let .Some(m) = list.at_view(k) else { continue }
+                if m.get_view("hidden") is .Some(h) && (h.as_bool() ?? false) { continue }
+                let o = Offer { value: word(m, "model"), name: word(m, "displayName"), about: word(m, "description"), efforts: words_under(m.to_owned(), "supportedReasoningEfforts", "reasoningEffort") }
+                if m.get_view("isDefault") is .Some(d) && (d.as_bool() ?? false) { r.usual = o.name.clone(); r.efforts = o.efforts.clone() }
+                r.models.push(move o)
+            }
+        }
+        return .Some(move r)
+    }
+    if at_path(x, ["result", "configOptions"]) is .Some(list) {
+        for k in 0..list.len() {
+            let .Some(o) = list.at_view(k) else { continue }
+            let all: Vec<Offer> = []
+            choices(o.to_owned(), mut all)
+            match word(o, "category") {
+                "model" => if r.models.is_empty() {
+                    let now = word(o, "currentValue")
+                    for m in all { if m.value == now { r.usual = m.name.clone() } }
+                    r.models = move all
+                }
+                "thought_level" => for m in all { r.efforts.push(m.value.clone()) }
+                _ => {}
+            }
+        }
+    }
+    // The form agents had before there were options.
+    if r.models.is_empty() && at_path(x, ["result", "models"]) is .Some(m) {
+        let now = word(m, "currentModelId")
+        if m.get_view("availableModels") is .Some(list) {
+            for k in 0..list.len() {
+                let .Some(y) = list.at_view(k) else { continue }
+                let o = Offer { value: word(y, "modelId"), name: word(y, "name"), about: word(y, "description") }
+                if o.value == now { r.usual = o.name.clone() }
+                r.models.push(move o)
+            }
+        }
+    }
+    .Some(move r)
+}
+
+fn failed(why: str) -> Roster { Roster { state: .Failed, why: why.clone() } }
+
+/// An option's choices, also those within groups.
+fn choices(o: std.json.Value, mut out: Vec<Offer>) {
+    let .Some(list) = o.get_view("options") else { return }
+    for k in 0..list.len() {
+        let .Some(x) = list.at_view(k) else { continue }
+        if !(x.get_view("options") is .None) { choices(x.to_owned(), mut out); continue }
+        let (value, name) = (word(x, "value"), word(x, "name"))
+        if value != "" { out.push(Offer { name: if name == "" { value.clone() } else { name }, value, about: word(x, "description") }) }
+    }
+}
+
+/// A list of words, or of things that have the word under `part`.
+fn words_under(x: std.json.Value, key: str, part: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(list) = x.get_view(key) else { return out }
+    for k in 0..list.len() { if list.at_view(k) is .Some(y) { let w = if part == "" { (y.as_str() ?? "").clone() } else { word(y, part) }; if w != "" { out.push(w) } } }
+    out
+}
+
+/// The name a model is shown by, given what is kept of it.
+pub fn Roster.name_of(r: Roster, value: str) -> str {
+    if value == "" { return if r.usual == "" { "Default" } else { let parts: Vec<str> = r.usual.split(" · "); "Default, ${parts[0]}" } }
+    for m in r.models { if m.value.lower() == value.lower() { return m.name.clone() } }
+    value.clone()
+}
+
+/// The efforts that go with a model.
+pub fn Roster.levels(r: Roster, value: str) -> Vec<str> {
+    for m in r.models { if m.value.lower() == value.lower() && m.efforts.len() > 0 { return m.efforts.clone() } }
+    if r.efforts.len() > 0 { r.efforts.clone() } else if r.state == .Ready && r.models.len() > 0 { [] } else { ["low", "medium", "high", "max"] }
+}
+
+/// The models that hold every word of `typed`, those that begin with it first.
+pub fn Roster.matching(r: Roster, typed: str) -> Vec<Offer> {
+    let low = typed.trim().lower()
+    let words: Vec<str> = low.split(" ")
+    let (first, rest): (Vec<Offer>, Vec<Offer>) = ([], [])
+    for m in r.models {
+        let all = "${m.name} ${m.value}".lower()
+        let fits = true
+        for w in words { if !all.contains(w) { fits = false } }
+        if !fits { continue }
+        if all.starts_with(low) { first.push(m.clone()) } else { rest.push(m.clone()) }
+    }
+    for m in rest { first.push(m.clone()) }
+    first
+}
+
+/// How an effort is written on the screen.
+pub fn level_name(e: str) -> str {
+    match e { "" => "Default", "xhigh" => "Extra high", _ => { let head: str = e[..1].upper(); "$head${e[1..]}" } }
+}
+
+/// What is known of what a coding agent offers, if it was asked.
+pub fn App.roster(a: App, id: str) -> Option<Roster> {
+    for r in a.rosters { if r.id.lower() == id.lower() { return .Some(r.clone()) } }
+    .None
+}
+
+/// Has a coding agent asked what it offers, unless it was already.
+pub fn App.survey(mut a: App, id: str, again: bool) {
+    for r in a.rosters { if r.id.lower() == id.lower() && (!again || r.state == .Now) { return } }
+    a.rosters.retain({ r => r.id.lower() != id.lower() })
+    a.rosters.push(Roster { id: id.clone() })
+    a.wants.push(.Survey { id: id.clone() })
+}
+
+pub fn App.surveyed(mut a: App, id: str, move r: Roster) {
+    a.rosters.retain({ x => x.id.lower() != id.lower() })
+    r.id = id.clone()
+    if r.state == .Ready && r.models.is_empty() { r.state = .Failed; r.why = "It lists no models. It runs with its own, or type a model's name." }
+    a.rosters.push(move r)
+}
