@@ -1,0 +1,300 @@
+/// What the app knows: its teams and everything the screens show. All of it is saved as one JSON
+/// file, so every field has a default and a file from an older version still loads.
+namespace viber
+
+/// One line of an agent's transcript.
+@derive(std.Json)
+pub struct Trace {
+    /// `said`, `tool`, `asked` (a prompt it was given) or `app`.
+    pub kind: str = "said"
+    pub from: str = ""
+    pub at: i64 = 0
+    pub text: str = ""
+}
+
+/// Text waiting for an agent's next turn.
+@derive(std.Json)
+pub struct Mail {
+    pub from: str = ""
+    pub text: str = ""
+}
+
+/// A member of a team. The first one of every team is its orchestrator, or its only agent.
+@derive(std.Json)
+pub struct Agent {
+    pub name: str = ""
+    pub role: str = ""
+    /// What the orchestrator told it its job is.
+    pub job: str = ""
+    pub skills: Vec<str> = []
+    pub model: str = ""
+    /// `idle`, `working` or `broken`.
+    pub status: str = "idle"
+    /// The coding agent's own session, kept so the next turn goes on in the same conversation.
+    pub session: str = ""
+    /// Whom it last dealt with.
+    pub talk: str = ""
+    pub trace: Vec<Trace> = []
+    pub queue: Vec<Mail> = []
+    /// What the turn that is running was asked, so that a stopped app can ask it again.
+    pub asked: str = ""
+    /// Whether it already wrote to a teammate in this turn.
+    pub wrote: bool = false
+    pub usd: f64 = 0.0
+    pub tokens_in: i64 = 0
+    pub tokens_out: i64 = 0
+    /// Turns since the user last wrote to the team.
+    pub turns: i64 = 0
+    /// `claude` or `codex`; empty for the team's.
+    pub engine: str = ""
+    /// `low`, `medium`, `high` or `max`; empty for the team's.
+    pub effort: str = ""
+    /// Turns that broke one after the other.
+    pub tries: i64 = 0
+    /// No turn starts before this time: a retry's delay, or the reset of a usage limit.
+    pub wait_until: i64 = 0
+    /// Whether it waits for a usage limit.
+    pub limited: bool = false
+    /// What Codex said last in the running turn.
+    pub said: str = ""
+    /// When the running turn was last heard of.
+    pub heard_at: i64 = 0
+}
+
+@derive(std.Json)
+pub struct Post {
+    pub from: str = ""
+    pub to: str = ""
+    pub at: i64 = 0
+    pub text: str = ""
+    /// Answers the user can give by pressing a button, in the chat.
+    pub options: Vec<str> = []
+    pub charts: Vec<Chart> = []
+}
+
+/// Bars drawn under a reply in the chat.
+@derive(std.Json)
+pub struct Chart { pub title: str = "", pub labels: Vec<str> = [], pub values: Vec<f64> = [] }
+
+/// Something the app tells a member when its time comes, once or again and again.
+@derive(std.Json)
+pub struct Timer {
+    pub id: i64 = 0
+    pub who: str = ""
+    pub text: str = ""
+    pub at: i64 = 0
+    /// `hour`, `day`, `weekday` or `week`; empty for once.
+    pub every: str = ""
+}
+
+/// An address on this computer that wakes a member when something calls it.
+@derive(std.Json)
+pub struct Hook {
+    pub id: i64 = 0
+    pub name: str = ""
+    pub key: str = ""
+    pub to: str = ""
+    /// What the member is to do with a call.
+    pub note: str = ""
+    pub on: bool = true
+    pub calls: i64 = 0
+}
+
+@derive(std.Json)
+pub struct Event {
+    pub id: i64 = 0
+    pub at: i64 = 0
+    pub who: str = ""
+    pub what: str = ""
+    pub text: str = ""
+    pub needs_you: bool = false
+    pub unread: bool = true
+}
+
+@derive(std.Json)
+pub struct Card {
+    pub id: i64 = 0
+    pub title: str = ""
+    /// `backlog`, `doing`, `review` or `done`.
+    pub column: str = "backlog"
+    pub who: str = ""
+    pub due: str = ""
+}
+
+@derive(std.Json)
+pub struct Ticket {
+    pub id: i64 = 0
+    /// `blocking` or `question`.
+    pub kind: str = "question"
+    pub title: str = ""
+    pub body: str = ""
+    pub by: str = ""
+    pub at: i64 = 0
+    /// `open`, `resolved` or `cancelled`.
+    pub status: str = "open"
+    pub answer: str = ""
+    pub options: Vec<str> = []
+    pub due: str = ""
+}
+
+@derive(std.Json)
+pub struct Artifact {
+    pub id: i64 = 0
+    pub name: str = ""
+    pub by: str = ""
+    pub at: i64 = 0
+    pub note: str = ""
+    /// Every version's text, the oldest first.
+    pub versions: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Meeting {
+    pub id: i64 = 0
+    pub title: str = ""
+    /// `YYYY-MM-DD`, local.
+    pub day: str = ""
+    pub hour: i64 = 9
+    pub who: str = ""
+    /// Whether the orchestrator was called to it.
+    pub called: bool = false
+}
+
+@derive(std.Json)
+pub struct Contact { pub id: i64 = 0, pub name: str = "", pub role: str = "", pub note: str = "" }
+
+@derive(std.Json)
+pub struct Milestone { pub id: i64 = 0, pub title: str = "", pub day: str = "", pub note: str = "" }
+
+@derive(std.Json)
+pub struct Project { pub id: i64 = 0, pub name: str = "", pub folder: str = "", pub note: str = "" }
+
+/// Where an agent signs in. It holds no password and no key, only what to ask the user for.
+@derive(std.Json)
+pub struct Account { pub id: i64 = 0, pub name: str = "", pub login: str = "", pub note: str = "" }
+
+@derive(std.Json)
+pub struct Browser { pub id: i64 = 0, pub name: str = "", pub folder: str = "", pub note: str = "" }
+
+@derive(std.Json)
+pub struct Team {
+    pub id: i64 = 0
+    pub title: str = ""
+    pub folder: str = ""
+    pub paused: bool = false
+    /// Whether one agent does it all, with no orchestrator.
+    pub single: bool = false
+    /// The model of agents whose orchestrator named none.
+    pub model: str = "sonnet"
+    pub engine: str = "claude"
+    pub effort: str = ""
+    /// How the team works, kept by its orchestrator.
+    pub playbook: str = ""
+    /// Whether the orchestrator looks back on the work once the team is done with it.
+    pub retro: bool = true
+    /// Turns of agents since it last did.
+    pub since_retro: i64 = 0
+    /// Columns the user added to the board, shown before the last one.
+    pub columns: Vec<str> = []
+    pub timers: Vec<Timer> = []
+    pub hooks: Vec<Hook> = []
+    pub agents: Vec<Agent> = []
+    pub chat: Vec<Post> = []
+    pub posts: Vec<Post> = []
+    pub events: Vec<Event> = []
+    pub cards: Vec<Card> = []
+    pub tickets: Vec<Ticket> = []
+    pub artifacts: Vec<Artifact> = []
+    pub meetings: Vec<Meeting> = []
+    pub contacts: Vec<Contact> = []
+    pub milestones: Vec<Milestone> = []
+    pub projects: Vec<Project> = []
+    pub accounts: Vec<Account> = []
+    pub browsers: Vec<Browser> = []
+}
+
+/// What a coding agent may do without asking: `acceptEdits` or `bypassPermissions`.
+@derive(std.Json)
+pub struct Data {
+    pub next: i64 = 1
+    pub dark: bool = false
+    pub permission: str = "acceptEdits"
+    /// The port webhooks were heard on last, so that their addresses stay.
+    pub port: i64 = 0
+    pub teams: Vec<Team> = []
+}
+
+/// Something the engine wants done outside it.
+pub enum Want {
+    /// Run one turn of an agent.
+    Turn { team: i64, agent: str, folder: str, prompt: str, session: str, model: str, engine: str, effort: str }
+    /// End the turn an agent is in.
+    Halt { team: i64, agent: str }
+    /// Read a file an agent wants shown as an artifact.
+    Read { team: i64, agent: str, name: str, path: str, note: str }
+    /// Make the secret part of a new webhook's address.
+    Hook { team: i64, agent: str, name: str, to: str, note: str }
+    /// Write an artifact's text beside the app's data and open its folder.
+    Export { name: str, text: str }
+}
+
+/// A skill of the catalogue: its folder's name, what it is for, and its file.
+pub struct Skill { pub name: str, pub about: str, pub path: str }
+
+/// The engine: the saved data, the skills there are, and what it wants done.
+pub struct App {
+    pub data: Data = Data {}
+    pub skills: Vec<Skill> = []
+    pub wants: Vec<Want> = []
+    /// Seconds since 1970, and how many of them local time is ahead of UTC.
+    pub now: i64 = 0
+    pub zone: i64 = 0
+    pub dirty: bool = false
+}
+
+pub fn App.id(mut a: App) -> i64 { let n = a.data.next; a.data.next += 1; n }
+
+/// Where team `id` is in the list.
+pub fn App.at(a: App, id: i64) -> Option<u64> {
+    for i in 0..a.data.teams.len() { if a.data.teams[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Team.member(t: Team, name: str) -> Option<u64> {
+    let low = name.trim().lower()
+    for i in 0..t.agents.len() { if t.agents[i].name.lower() == low { return .Some(i) } }
+    .None
+}
+
+pub fn Team.working(t: Team) -> u64 {
+    let n = 0u64
+    if !t.paused { for a in t.agents { if a.status == "working" { n += 1 } } }
+    n
+}
+
+pub fn Team.open_tickets(t: Team) -> u64 {
+    let n = 0u64
+    for x in t.tickets { if x.status == "open" { n += 1 } }
+    n
+}
+
+/// The board's columns, each with its id and the name shown.
+pub fn Team.board(t: Team) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for c in ["backlog", "doing", "review"] { out.push((c.clone(), column_name(c))) }
+    for c in t.columns { out.push((c.clone(), c.clone())) }
+    out.push(("done", "Done"))
+    out
+}
+
+pub fn Team.unread(t: Team) -> u64 {
+    let n = 0u64
+    for e in t.events { if e.unread { n += 1 } }
+    n
+}
+
+pub fn Team.usd(t: Team) -> f64 {
+    let n = 0.0f64
+    for a in t.agents { n += a.usd }
+    n
+}

@@ -1,0 +1,76 @@
+/// Teams for looking at the app without a coding agent: `VIBER_DEMO=1`. Nothing of it is saved.
+namespace viber
+
+pub fn demo_data(now: i64, zone: i64) -> Data {
+    let a = App { now: now - 7200, zone }
+    let id = a.new_team("Landing Pages", "~/work/landing-pages", false, "Redesign the hero section of the pricing page and check it on phones before publishing.")
+    a.data.teams[0].agents[0].usd = 0.41
+    for (name, role, model, skills) in [
+        ("designer", "UI and layout", "sonnet", "prototype"),
+        ("dev", "Frontend engineer", "sonnet", "tdd, diagnosing-bugs"),
+        ("qa", "Checks pages on phones", "haiku", "code-review"),
+    ] {
+        a.data.teams[0].agents.push(Agent { name: name.clone(), role: role.clone(), model: model.clone(), skills: skills.split(", "), usd: 0.18, tokens_in: 121_400, tokens_out: 9_800, talk: "orchestrator" })
+    }
+    let acts = """
+```viber
+{"do":"card","title":"Pricing hero, third layout","column":"doing","who":"designer","due":"TODAY"}
+{"do":"card","title":"Grid and sticky tier header for phones","column":"doing","who":"dev","due":"TODAY"}
+{"do":"card","title":"Calculator for the yearly saving","column":"backlog"}
+{"do":"card","title":"Check contrast and headings","column":"backlog","who":"qa","due":"LATER"}
+{"do":"card","title":"Approve the enterprise tier's words","column":"review","who":"designer","due":"BEFORE"}
+{"do":"card","title":"Shared type sizes","column":"done","who":"dev"}
+{"do":"ticket","kind":"question","title":"Should yearly billing be selected at first?","body":"Yearly shows the lower price. Monthly is what most visitors look for.","options":["Yearly first","Monthly first"]}
+{"do":"ticket","kind":"blocking","title":"Stripe test key for the preview","body":"The checkout test needs the publishable test key in `.env.local` before qa can check the payment.","options":["The key is in .env.local now","Use Stripe's mock instead"]}
+{"do":"milestone","title":"Pricing page goes live","date":"LATER","note":"Announced in the newsletter."}
+{"do":"contact","name":"Studio Alpha","role":"Design partner","note":"Wants to see working pages, not pictures."}
+{"do":"contact","name":"Acme","role":"Enterprise buyer","note":"Asked for yearly invoices."}
+{"do":"playbook","text":"designer drafts, dev builds, qa checks on a phone. Nothing is done before qa has seen it."}
+{"do":"schedule","text":"Tell me what is still open on the pricing page","at":"TOMORROW 09:00","every":"weekday"}
+{"do":"chart","title":"Conversion by layout, percent","labels":["Today's page","Layout 2","Layout 3"],"values":[2.1,2.6,3.4]}
+{"do":"ask","options":["Go with layout 3","Show me layout 2 as well"]}
+```
+"""
+    let today = day_of(now + 0 * DAY, zone)
+    let said = "Three agents are on it: designer drafts the hero, dev makes it work on phones and qa checks it.\n\nLayout 3 does best so far:\n- one price per tier, with the yearly saving beside it\n- the tier names stay in view while you scroll"
+    acts = acts.replace("TODAY", today).replace("LATER", day_of(now + 4 * DAY, zone)).replace("BEFORE", day_of(now + -1 * DAY, zone)).replace("TOMORROW", day_of(now + 1 * DAY, zone))
+    a.now = now - 1500
+    a.data.teams[0].agents[0].status = "working"
+    a.finish(id, "orchestrator", "$said\n\n${acts.trim()}", "")
+    a.post(0, 0, 1, "Draft the pricing hero again, with a switch between yearly and monthly.")
+    a.now = now - 700
+    a.post(0, 1, 2, "The hero is in `hero.html`. The grid is yours now.")
+    a.post(0, 2, 0, "The preview needs a Stripe test key. I opened a ticket.")
+    let shown = "# Pricing hero, third layout\n\nOne price for each tier. The yearly saving stands beside it.\n\n| Tier | Monthly | Yearly |\n|---|---|---|\n| Starter | $$0 | $$0 |\n| Studio | $$29 | $$24 |\n\n## Checked\n- 375 px wide: no line runs out of its box\n- Contrast: 5.1 to 1 at least"
+    a.show_artifact(0, "designer", "pricing-hero.md", "# Pricing hero, second layout", "")
+    a.show_artifact(0, "designer", "pricing-hero.md", shown, "Ready for your eye.")
+    a.show_artifact(0, "qa", "phone-check.html", "<h1>Phone check</h1>\n<p>All widths pass.</p>", "")
+    a.now = now - 240
+    a.trace(0, 1, "tool", "Read", "src/pricing/hero.html")
+    a.trace(0, 1, "tool", "Edit", "src/pricing/hero.css")
+    a.trace(0, 1, "said", "designer", "The switch works. I am moving the saving beside the price now.")
+    for (k, on) in [(1u64, true), (2u64, true)] { a.data.teams[0].agents[k].status = if on { "working" } else { "idle" } }
+    for x in mut a.data.teams[0].agents { x.queue.clear() }
+    let i = a.id()
+    a.data.teams[0].meetings.push(Meeting { id: i, title: "Pricing sync", day: today, hour: 14, who: "designer, dev" })
+    let i = a.id()
+    a.data.teams[0].meetings.push(Meeting { id: i, title: "Go or no-go", day: day_of(now + 1 * DAY, zone), hour: 10, who: "qa" })
+    let i = a.id()
+    a.data.teams[0].projects.push(Project { id: i, name: "design-tokens", folder: "~/work/design-tokens", note: "Colours and type sizes the pages share." })
+    let i = a.id()
+    a.data.teams[0].accounts.push(Account { id: i, name: "Stripe, test mode", login: "billing@example.com", note: "For the checkout test." })
+    let i = a.id()
+    a.data.teams[0].browsers.push(Browser { id: i, name: "Staging", note: "Signed in to the staging site." })
+    a.data.port = 4812
+    a.hook_made(id, "orchestrator", "Preview is ready", "qa", "Check the new preview on a phone.", "wh_demo")
+    let two = a.new_team("Mobile App", "~/work/mobile", false, "Fix the push notification that opens the wrong page.")
+    a.data.teams[1].agents.push(Agent { name: "ios", role: "Swift engineer", model: "sonnet", status: "working", talk: "orchestrator", usd: 0.3, tokens_in: 88_000, tokens_out: 5_100 })
+    a.data.teams[1].agents.push(Agent { name: "backend", role: "Push service", engine: "codex", model: "gpt-5", talk: "orchestrator", tokens_in: 41_000, tokens_out: 2_000 })
+    let _ = two
+    let _ = a.new_team("Growth", "~/work/growth", false, "Write the third onboarding mail.")
+    a.pause(2)
+    for t in mut a.data.teams { for x in mut t.agents { x.queue.clear() } }
+    let n = a.data.teams[0].events.len()
+    for k in 0..n { if k + 4 < n { a.data.teams[0].events[k].unread = false } }
+    a.data
+}

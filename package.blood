@@ -1,0 +1,14 @@
+Package {
+    name: "viber"
+    version: "0.1.0"
+    entry: "viber.main"
+    windows: Windows { product: "viber-team", description: "viber-team" }
+    // A window of its own and no console beside it.
+    ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "motion", source: .Blood }
+    ]
+}

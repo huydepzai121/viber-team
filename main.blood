@@ -1,0 +1,241 @@
+/// The program: a window, and a loop that carries out what the engine and the user ask for.
+namespace viber
+
+/// How long the window may show nothing new, in milliseconds.
+priv const BEAT: u64 = 100
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random } {
+    provide { ui.WindowHost, ui.desktop.Host.Live } { run() }
+}
+
+/// The time now and how far local time is ahead of UTC, both in seconds.
+priv fn clock() -> (i64, i64) needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    (t.ns / 1_000_000_000, std.sys.Clock.zone_offset(t) catch { _ => 0i64 })
+}
+
+/// The folder a file is in.
+fn folder_of(path: str) -> str {
+    let i = path.len()
+    let b = std.bytes.of_str(path)
+    while i > 0 { i -= 1; if b[i] == '/' || b[i] == '\\' { return path[..i].clone() } }
+    "."
+}
+
+fn run() -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random } {
+    let demo = std.sys.Env.var_non_empty("VIBER_DEMO") is .Some(_)
+    let dir = data_dir()
+    let a = App {}
+    let (now, zone) = clock()
+    a.now = now
+    a.zone = zone
+    let trouble = ""
+    if demo { a.data = demo_data(now, zone) } else {
+        match load(dir) { .Ok(d) => a.data = d, .Err(why) => trouble = why }
+    }
+    // The user's own skills go before those that came with the app.
+    find_skills("$dir/skills", mut a.skills)
+    let exe = std.sys.Process.self_path() catch { _ => "" }
+    let beside = std.sys.Env.var_non_empty("VIBER_SKILLS") ?? "${folder_of(exe)}/skills"
+    if !(std.sys.Fs.exists(beside) catch { _ => false }) { beside = "skills" }
+    find_skills(beside, mut a.skills)
+    let host = Host.new()
+    host.skills_dir = std.sys.Fs.resolve(beside) catch { _ => "" }
+    host.fake = std.sys.Env.var_non_empty("VIBER_AGENT") ?? ""
+    if !demo {
+        a.wake()
+        a.data.port = host.listen(a.data.port)
+    }
+    let s = State.new(move a)
+    if trouble != "" { s.tell(trouble); s.u.note_until = now + 3600 }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(BEAT)
+    let saved = now
+    let last = now
+    // How many more turns the chat goes to its end: a new message has its height only once drawn.
+    let down: u32 = 3
+    let seen = (0i64, 0u64)
+    let size = ui.Size { w: 1440.0, h: 900.0 }
+    while r.next(mut s, { s, mut sh =>
+        sh.window_with(ui.app.MAIN, "viber-team", ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.Size { w: 1160.0, h: 680.0 }) }, theme: if s.a.data.dark { .Dark } else { .Light } })
+    }, { _, s, mut v => draw(s, mut v) }, { mut s, move m, mut cmds =>
+        on(mut s, move m)
+        // The keyboard goes where the user will write next.
+        for x in s.asks {
+            if x is .Focus(p) { cmds.focus(place_of(p)) }
+            if x is .Field { cmds.focus(first_field(s.u.over)) }
+        }
+    }) {
+        if r.open_error_count() > 0 { break }
+        let (now, zone) = clock()
+        s.a.now = now
+        s.a.zone = zone
+        let news = false
+        if !demo {
+            news = host.poll(mut s.a)
+            for (team, agent) in s.a.silent() { host.halt(team, agent); s.a.finish(team, agent, "", "The coding agent said nothing for half an hour."); news = true }
+            s.a.pump()
+        }
+        // Times on the screen go on by themselves: codes each second, the rest twice a minute.
+        if now - last >= 30 || (now != last && (s.u.note != "" || s.u.screen == .Accounts)) { last = now; news = true }
+        if now > s.u.note_until { s.u.note = "" }
+        while s.a.wants.len() > 0 {
+            let w = s.a.wants.remove(0) catch { _ => break }
+            news = true
+            if !demo || w is .Export { .. } { s.want(move w, mut host, dir) }
+        }
+        while s.asks.len() > 0 {
+            let x = s.asks.remove(0) catch { _ => break }
+            news = true
+            if x is .Down { down = 3 }
+            s.carry_out(move x, mut r, dir)
+        }
+        // A new message in the chat shows itself, and so does another team's chat.
+        let said = match s.t() { .Some(t) => (s.u.team, s.a.data.teams[t].chat.len()), .None => (0i64, 0u64) }
+        if said.0 != seen.0 || said.1 != seen.1 { seen = said; down = 3 }
+        if down > 0 && s.u.screen == .Chat {
+            down -= 1
+            news = true
+            let _ = to_end(mut r, node_at(["app", "main", "stage", "work", "chat", "in", "said"]))
+        }
+        // What is being written stays in view.
+        for (p, a) in [(Pad.Chat, s.u.chat.clone()), (.Prompt, s.u.prompt.clone()), (.Playbook, s.u.playbook.clone())] {
+            if a.on && a.caret == a.text.len() && to_end(mut r, place_of(p).child("in")) { news = true }
+        }
+        if s.a.dirty && now - saved >= 2 && !demo && trouble == "" {
+            saved = now
+            s.a.dirty = false
+            if !save(dir, s.a.data) { s.tell("The data could not be saved in $dir."); s.a.dirty = true }
+        }
+        if news { r.invalidate_all() }
+    }
+    if !demo && trouble == "" { let _ = save(dir, s.a.data) }
+    host.close()
+    0
+}
+
+/// Shows the end of a scrolling part, and says whether that moved it.
+fn to_end(mut r: ui.app.Runner<ui.app.Main, Msg>, id: ui.Id) -> bool {
+    let t = r.now_ns()
+    let moved = false
+    if r.take_slot(0) is .Some(w) {
+        if w.session.scene.scroll_range_of(id) is .Some(x) { moved = w.session.scene.eph.scroll_by(id, 1.0e6, x.most, t) }
+        r.restore_slot(0, move w)
+    }
+    moved
+}
+
+/// The part of the window with these names, from the outermost in.
+fn node_at(names: Vec<str>) -> ui.Id {
+    let id = ui.key("root")
+    for n in names { id = id.child(n) }
+    id
+}
+
+/// Where on the window a text is.
+fn place_of(p: Pad) -> ui.Id {
+    match p {
+        .Chat => node_at(["app", "main", "stage", "work", "chat", "in", "write", "area"])
+        .Prompt => node_at(["over", "at", "box", "body", "prompt", "area"])
+        .Playbook => node_at(["app", "main", "dock", "set", "play", "b", "area"])
+    }
+}
+
+/// Where the first field of the open box is.
+fn first_field(o: Over) -> ui.Id {
+    if o is .Palette { node_at(["over", "at", "box", "q", "field"]) } else { node_at(["over", "at", "box", "fields"]).index(0).child("f") }
+}
+
+/// Does what the engine wants done outside it.
+fn State.want(mut s: State, move w: Want, mut host: Host, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, ui.desktop.Host } {
+    match move w {
+        .Turn { team, agent, folder, prompt, session, model, engine, effort } => {
+            let why = host.start(team, agent, folder, prompt, session, model, engine, effort, s.a.data.permission)
+            if why != "" {
+                // Trying again would not help: nothing changes until the user does something.
+                if s.a.at(team) is .Some(t) && s.a.data.teams[t].member(agent) is .Some(i) { s.a.data.teams[t].agents[i].tries = 9 }
+                s.a.finish(team, agent, "", why)
+            }
+        }
+        .Halt { team, agent } => host.halt(team, agent)
+        .Read { team, agent, name, path, note } => s.a.artifact_read(team, agent, name, read_text(path), note)
+        .Hook { team, agent, name, to, note } => match new_key() {
+            .Some(key) => s.a.hook_made(team, agent, name, to, note, key)
+            .None => s.tell("The system gave no random numbers, so there is no webhook.")
+        }
+        .Export { name, text } => {
+            let at = s.keep(dir, "exports", name, text)
+            if at == "" { s.tell("It could not be written.") } else { s.tell("Written to $at"); let _ = try ui.desktop.reveal_file(at) }
+        }
+    }
+}
+
+/// Writes a text into a folder of the app's own and returns where it is, or nothing.
+fn State.keep(s: State, dir: str, sub: str, name: str, text: str) -> str needs { std.sys.Fs } {
+    let clean = ""
+    // What no system lets into a file's name.
+    for b in std.bytes.of_str(name) {
+        clean.push_byte(if b < 32 || b == '/' || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { '-' } else { b })
+    }
+    if clean.trim_matches(".") == "" { clean = "file.txt" }
+    let folder = "$dir/$sub"
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    let path = "$folder/$clean"
+    if (try std.sys.Fs.write_atomic(path, text)) is .Ok(_) { path } else { "" }
+}
+
+/// Does what only the loop can: the clipboard, the system's dialogs, the keyboard's place.
+fn State.carry_out(mut s: State, move x: Ask, mut r: ui.app.Runner<ui.app.Main, Msg>, dir: str)
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match move x {
+        .Paste(p) => if r.take_slot(0) is .Some(w) {
+            let got = w.sh.clipboard_read() ?? ""
+            r.restore_slot(0, move w)
+            if got != "" { on(mut s, .Edit(p, .Type(got.replace("\r\n", "\n")))) }
+        }
+        .Copy(text) => if r.take_slot(0) is .Some(w) { let _ = w.sh.clipboard_write(text); r.restore_slot(0, move w) }
+        .Folder(at) => match try ui.desktop.open_files(ui.desktop.OpenFileOptions { can_choose_files: false, can_choose_directories: true }) {
+            .Ok(.Some(list)) => if list.len() > 0 { s.u.f[at] = list[0].clone() }
+            .Ok(.None) => {}
+            .Err(_) => s.tell("This system has no folder dialog here. Type the path.")
+        }
+        .File(p) => match try ui.desktop.open_files(ui.desktop.OpenFileOptions { allows_multiple: true }) {
+            .Ok(.Some(list)) => for f in list { on(mut s, .Edit(p, .Type("\nFile: $f\n"))) }
+            .Ok(.None) => {}
+            .Err(_) => s.tell("This system has no file dialog here. Write the file's path in the text.")
+        }
+        .OpenPage { name, text } => {
+            if !is_page(name) { return }
+            let at = s.keep(dir, "pages", name, text)
+            if at == "" || !open_path(at) { s.tell("It could not be opened.") }
+        }
+        .Browse(folder) => {
+            let at = if folder.contains("/") || folder.contains("\\") { folder } else { "$dir/browsers/$folder" }
+            let _ = try std.sys.Fs.make_dir_all(at)
+            if !open_browser(at) { s.tell("Neither Chrome nor Edge was found.") }
+        }
+        .SaveTeam(id) => if s.a.at(id) is .Some(t) {
+            let at = s.keep(dir, "exports", "${s.a.data.teams[t].title}.viber-team.json", std.json.encode<Team>(s.a.data.teams[t]))
+            if at == "" { s.tell("It could not be written.") } else { s.tell("Written to $at"); let _ = try ui.desktop.reveal_file(at) }
+        }
+        .LoadTeam => match try ui.desktop.open_files(ui.desktop.OpenFileOptions { allowed_extensions: ["json"] }) {
+            .Ok(.Some(list)) => if list.len() > 0 { s.import(list[0]) }
+            .Ok(.None) => {}
+            .Err(_) => {
+                // Without a dialog, a file at a known place is taken.
+                s.import("$dir/import.json")
+            }
+        }
+        // The loop does these itself.
+        .Focus(_) => {}
+        .Field => {}
+        .Down => {}
+    }
+}
+
+fn State.import(mut s: State, path: str) needs { std.sys.Fs } {
+    let text = match move try std.sys.Fs.read_regular_bounded(path, 268_435_456) { .Ok(b) => b.into_str_lossy(), .Err(_) => "" }
+    if text == "" { s.tell("There is no team file at $path."); return }
+    match s.a.take_team(text) { .Some(id) => { s.pick(id); s.tell("Added, and paused until you resume it.") }, .None => s.tell("That file holds no team.") }
+}
