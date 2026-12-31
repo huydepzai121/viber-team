@@ -46,6 +46,7 @@ fn run() -> u8 needs { ui.WindowHost, ui.desktop.Host, WinSys, std.sys.Env, std.
     a.found = if demo { ["claude", "codex", "omp", "antigravity"] } else { find_makers() }
     if !demo {
         a.wake()
+        for t in a.data.teams.clone() { if !t.paused { a.survey(t.engine, false) } }
         a.data.port = host.listen(a.data.port)
     }
     let s = State.new(move a)
@@ -89,6 +90,7 @@ fn run() -> u8 needs { ui.WindowHost, ui.desktop.Host, WinSys, std.sys.Env, std.
         while s.a.wants.len() > 0 {
             let w = s.a.wants.remove(0) catch { _ => break }
             news = true
+            if demo && w is .Survey { id } { s.a.surveyed(id, demo_roster(id)); continue }
             if !demo || w is .Export { .. } { s.want(move w, mut host, dir) }
         }
         for x in host.back(now) { news = true; s.done(x) }
@@ -156,7 +158,7 @@ fn place_of(p: Pad) -> ui.Id {
 
 /// Where the first field of the open box is.
 fn first_field(o: Over) -> ui.Id {
-    if o is .Palette { node_at(["over", "at", "box", "q", "field"]) } else { node_at(["over", "at", "box", "fields"]).index(0).child("f") }
+    if o is .Palette || o is .Models(_) { node_at(["over", "at", "box", "q", "field"]) } else { node_at(["over", "at", "box", "fields"]).index(0).child("f") }
 }
 
 /// Does what the engine wants done outside it.
@@ -180,6 +182,12 @@ fn State.want(mut s: State, move w: Want, mut host: Host, dir: str) needs { std.
             let inside = if sort == .Pdf || sort == .Word { std.sys.Fs.read_regular_bounded(file, 67_108_864) catch { _ => std.bytes.Bytes.new() } } else { std.bytes.Bytes.new() }
             let text = if sort == .Pdf { pdf_text(inside.view_of()) } else if sort == .Word { word_text(inside.view_of()) } else { "" }
             s.a.artifact_read(team, agent, name, if file == "" { .None } else { .Some(text) }, file, note)
+        }
+        .Survey { id } => {
+            let p = s.a.profile(id)
+            let env = if p.env == "" { Option.Some("") } else { unseal(dir, p.env) }
+            let why = match env { .Some(e) => host.survey(id, p, e, "$dir/ask", s.a.now), .None => "The environment of this profile cannot be opened on this computer. Enter it again." }
+            if why != "" { s.a.surveyed(id, Roster { state: .Failed, why }) }
         }
         .Browse { folder } => { let _ = try std.sys.Fs.make_dir_all(folder); if !open_browser(folder) { s.tell("Neither Chrome nor Edge was found.") } }
         .Look { team, agent, path, ask } => {

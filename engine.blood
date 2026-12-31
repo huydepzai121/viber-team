@@ -267,13 +267,29 @@ pub fn App.pump(mut a: App) {
 /// The coding agent that runs agent `i`, with the model and effort that count for it.
 pub fn App.maker(a: App, t: u64, i: u64) -> Profile {
     let x = a.data.teams[t].agents[i].clone()
-    let name = if x.engine == "" { a.data.teams[t].engine.clone() } else { x.engine.clone() }
-    let p = Profile { kind: name.clone() }
-    for q in a.data.profiles { if q.name.lower() == name.lower() { p = q.clone() } }
-    // A profile's model goes before the plain names of Claude's, which its agent may not know.
-    if p.model == "" || !(x.model == "" || plain_model(x.model)) { p.model = if x.model == "" { a.data.teams[t].model.clone() } else { x.model.clone() } }
-    if x.effort != "" { p.effort = x.effort.clone() } else if p.effort == "" { p.effort = a.data.teams[t].effort.clone() }
+    let team = x.engine == ""
+    let name = if team { a.data.teams[t].engine.clone() } else { x.engine.clone() }
+    let p = a.profile(name)
+    // The team's choice goes with the team's coding agent only, and the orchestrator has its own.
+    let first = i == 0 && !a.data.teams[t].single
+    for m in [if team && !first { a.data.teams[t].model.clone() } else { "" }, x.model.clone()] { if m != "" && a.may_run(p, name, m) { p.model = m.clone() } }
+    if team && !first && a.data.teams[t].effort != "" { p.effort = a.data.teams[t].effort.clone() }
+    if x.effort != "" { p.effort = x.effort.clone() }
     p
+}
+
+/// The profile called `name`, or one that is the plain coding agent of that name.
+pub fn App.profile(a: App, name: str) -> Profile {
+    for q in a.data.profiles { if q.name.lower() == name.lower() { return q.clone() } }
+    Profile { kind: name.clone() }
+}
+
+/// Whether a model may be what this agent runs with. The plain names of Claude's mean nothing to an
+/// agent that does not offer them, and then what its profile says counts.
+fn App.may_run(a: App, p: Profile, name: str, model: str) -> bool {
+    if !plain_model(model) || kind_of(p.kind).id == "claude" && p.model == "" { return true }
+    if a.roster(name) is .Some(r) && r.state == .Ready { for m in r.models { if m.value.lower() == model || kind_of(p.kind).id != "claude" && m.name.lower().contains(model) { return true } }; return false }
+    p.model == ""
 }
 
 /// Teams and agents that name a profile follow its new name, or fall back when it is gone.

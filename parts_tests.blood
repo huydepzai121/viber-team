@@ -160,3 +160,58 @@ test "the app's mark has clear corners, a dark tile and the violet band on top" 
     let (edge, foot) = ((50u64 * 100 + 5) * 4, (68u64 * 100 + 50) * 4)
     assert b.byte(edge + 3) == 255 && b.byte(edge) < 80 && b.byte(foot + 2) > 240 && b.byte(foot) < 140
 }
+
+test "Claude Code says what models it has and what each takes" {
+    let q = Survey.begin("claude", "/x")
+    assert q.out.contains("control_request")
+    assert q.line("{\"type\":\"system\"}") is .None
+    let r = q.line("{\"type\":\"control_response\",\"response\":{\"response\":{\"models\":[{\"value\":\"default\",\"displayName\":\"Default\",\"description\":\"Big 5 · For all\",\"supportedEffortLevels\":[\"low\",\"max\"]},{\"value\":\"haiku\",\"displayName\":\"Haiku 9\",\"description\":\"Fast\"}]}}}") ?? Roster {}
+    assert r.state == .Ready && r.models.len() == 1 && r.name_of("haiku") == "Haiku 9" && r.name_of("") == "Default, Big 5" && r.levels("") == ["low", "max"]
+}
+
+test "Codex says what models it has, without the hidden ones" {
+    let q = Survey.begin("codex", "/x")
+    assert q.line("{\"id\":1,\"result\":{}}") is .None && !q.out.contains("session/new")
+    let r = q.line("{\"id\":2,\"result\":{\"data\":[{\"model\":\"g1\",\"displayName\":\"G One\",\"hidden\":false,\"isDefault\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"xhigh\"}]},{\"model\":\"g0\",\"hidden\":true}]}}") ?? Roster {}
+    assert r.models.len() == 1 && r.usual == "G One" && r.levels("g1") == ["low", "xhigh"]
+}
+
+test "an agent of the protocol is asked through a session, and may want a sign-in" {
+    let q = Survey.begin("copilot", "/x")
+    q.out = ""
+    assert q.line("{\"id\":1,\"result\":{\"authMethods\":[{\"id\":\"a\",\"description\":\"Run `copilot login` in the terminal\"}]}}") is .None
+    assert q.out.contains("session/new")
+    let r = q.line("{\"id\":2,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}") ?? Roster {}
+    assert r.state == .Failed && r.why == "Not signed in. Run `copilot login` in the terminal."
+    let q = Survey.begin("opencode", "/x")
+    let r = q.line("{\"id\":2,\"result\":{\"configOptions\":[{\"id\":\"m\",\"category\":\"model\",\"currentValue\":\"a/b\",\"options\":[{\"value\":\"a/b\",\"name\":\"A B\"},{\"group\":\"g\",\"options\":[{\"value\":\"c/sonnet\",\"name\":\"C Sonnet\"}]}]},{\"category\":\"thought_level\",\"options\":[{\"value\":\"high\"}]}]}}") ?? Roster {}
+    assert r.models.len() == 2 && r.usual == "A B" && r.efforts == ["high"] && r.matching("sonnet c").len() == 1
+    let r = q.line("{\"id\":2,\"result\":{\"models\":{\"currentModelId\":\"x\",\"availableModels\":[{\"modelId\":\"x\",\"name\":\"X\"}]}}}") ?? Roster {}
+    assert r.models.len() == 1 && r.usual == "X"
+}
+
+test "a team's coding agent, models and efforts are chosen from what it offers" {
+    let a = an_app()
+    let id = a.new_team("Site", "/w", false, "")
+    let s = State.new(move a)
+    s.pick(id)
+    on(mut s, .Engines)
+    assert s.a.wants.len() == 1 && s.a.wants[0] is .Survey { id } && id == "claude"
+    on(mut s, .Again("claude"))
+    assert s.a.wants.len() == 1
+    s.a.surveyed("claude", demo_roster("claude"))
+    on(mut s, .Model(true, "opus"))
+    on(mut s, .Level(true, "max"))
+    on(mut s, .Level(false, "low"))
+    assert s.a.maker(0, 0).model == "opus" && s.a.maker(0, 0).effort == "max" && s.chosen(0, false) == ("sonnet", "low")
+    on(mut s, .Model(true, "haiku"))
+    assert s.a.maker(0, 0).model == "haiku" && s.a.maker(0, 0).effort == ""
+    on(mut s, .Engine("codex"))
+    assert s.a.maker(0, 0).model == "" && s.chosen(0, false) == ("", "")
+    s.a.surveyed("codex", demo_roster("codex"))
+    // A name of Claude's that the new agent does not offer is not passed on.
+    s.a.data.teams[0].model = "sonnet"
+    assert s.chosen(0, false).0 == ""
+    on(mut s, .Model(false, "small"))
+    assert s.chosen(0, false).0 == "small"
+}

@@ -61,7 +61,8 @@ priv fn letters(s: str) -> Vec<std.text.Char> { let out: Vec<std.text.Char> = []
 pub fn veil(s: str) -> str { let out = ""; for _ in s.chars() { out.push("•") }; out }
 
 @derive(Copy, Eq)
-pub enum Over { Nothing, NewTeam, Palette, Asking(Form), Sure }
+/// `Models(true)` is for the first agent, the orchestrator or the only one; `Models(false)` for the others.
+pub enum Over { Nothing, NewTeam, Palette, Asking(Form), Sure, Engines, Models(bool) }
 
 /// The fields of [[Ui.f]].
 pub const F_REPLY: u64 = 0
@@ -71,7 +72,6 @@ pub const F_TICKET: u64 = 3
 pub const F_COMMENT: u64 = 4
 pub const F_TITLE: u64 = 5
 pub const F_WORK: u64 = 6
-pub const F_MODEL: u64 = 7
 /// The first of a form's fields, and how many a form may have.
 pub const F_FORM: u64 = 8
 pub const FORM_FIELDS: u64 = 8
@@ -168,7 +168,7 @@ pub enum Msg {
     Move(i64, bool), Week(i64), Browse(str), Copy(str), Hook(i64), Remove(Form, i64)
     Change(Form, i64), Drag(str, i64, f32, u8), Unmark, Quote(i64, str), Note(u64, str), Unquote(u64), Remark(i64)
     OpenFile(str), ShowFile(str), Print(bool), Stay, Shut
-    Save, Engine(str), Effort(str), Permission, Retro, Delete, Sure, SaveTeam, LoadTeam, Work(i64)
+    Save, Engines, Engine(str), Again(str), Models(bool), Model(bool, str), Level(bool, str), Permission, Retro, Delete, Sure, SaveTeam, LoadTeam, Work(i64)
 }
 
 pub fn State.new(move a: App) -> State {
@@ -182,6 +182,20 @@ pub fn State.new(move a: App) -> State {
 /// Where the team shown is, if there is any.
 pub fn State.t(s: State) -> Option<u64> { s.a.at(s.u.team) }
 
+/// The model and effort chosen for the first agent of a team, or for the others. Empty is the coding
+/// agent's own, also where a name is kept that this one does not know.
+pub fn State.chosen(s: State, t: u64, first: bool) -> (str, str) {
+    let team = s.a.data.teams[t].clone()
+    let (m, e) = if first { (team.agents[0].model.clone(), if team.agents[0].effort == "" && team.single { team.effort.clone() } else { team.agents[0].effort.clone() }) } else { (team.model.clone(), team.effort.clone()) }
+    let p = s.a.profile(team.engine)
+    (if m == "" || !s.a.may_run(p, team.engine, m) { p.model.clone() } else { m }, if e == "" { p.effort.clone() } else { e })
+}
+
+fn State.level(mut s: State, t: u64, first: bool, e: str) {
+    if first { s.a.data.teams[t].agents[0].effort = e.clone() }
+    if !first || s.a.data.teams[t].single { s.a.data.teams[t].effort = e.clone() }
+}
+
 pub fn State.pick(mut s: State, id: i64) {
     let .Some(t) = s.a.at(id) else { return }
     s.u.team = id
@@ -191,7 +205,6 @@ pub fn State.pick(mut s: State, id: i64) {
     s.u.open = 0
     s.u.f[F_TITLE] = s.a.data.teams[t].title.clone()
     s.u.f[F_WORK] = s.a.data.teams[t].folder.clone()
-    s.u.f[F_MODEL] = s.a.data.teams[t].model.clone()
     s.u.playbook.set(s.a.data.teams[t].playbook)
     s.asks.push(.Down)
 }
@@ -235,7 +248,7 @@ pub fn on(mut s: State, move m: Msg) {
         }
         .Go(x) => { s.go(x); s.u.over = .Nothing }
         .Agent(name) => { s.u.agent = name; s.u.settings = false }
-        .Settings(b) => s.u.settings = b
+        .Settings(b) => { s.u.settings = b; if b && s.t() is .Some(t) { s.a.survey(s.a.data.teams[t].engine.clone(), false) } }
         .More => s.u.more = !s.u.more
         .Close => { s.u.over = .Nothing; s.u.more = false }
         .New => { s.u.over = .NewTeam; s.u.more = false; s.asks.push(.Focus(.Prompt)) }
@@ -339,15 +352,33 @@ fn State.on_team(mut s: State, t: u64, move m: Msg) {
         .Save => {
             if s.u.f[F_TITLE].trim() != "" { s.a.data.teams[t].title = s.u.f[F_TITLE].trim().clone() }
             s.a.data.teams[t].folder = s.u.f[F_WORK].trim().clone()
-            s.a.data.teams[t].model = s.u.f[F_MODEL].trim().clone()
             s.a.data.teams[t].playbook = s.u.playbook.text.trim().clone()
             s.tell("Saved. Agents hear of it when they start over.")
         }
         .Engine(e) => {
-            if s.a.data.teams[t].engine != e { for x in mut s.a.data.teams[t].agents { if x.engine == "" { x.session = "" } } }
-            s.a.data.teams[t].engine = e
+            s.u.over = .Nothing
+            if s.a.data.teams[t].engine.lower() == e.lower() { return }
+            for x in mut s.a.data.teams[t].agents { if x.engine == "" { x.session = "" } }
+            // Another agent has other models and other efforts, so it begins with its own.
+            let plain = e == "claude"
+            s.a.data.teams[t].engine = e.clone()
+            s.a.data.teams[t].model = if plain { "sonnet" } else { "" }
+            s.a.data.teams[t].effort = ""
+            s.a.data.teams[t].agents[0].model = if !plain { "" } else if s.a.data.teams[t].single { "sonnet" } else { "opus" }
+            s.a.data.teams[t].agents[0].effort = ""
+            s.a.survey(e, false)
         }
-        .Effort(e) => s.a.data.teams[t].effort = e
+        .Engines => { s.u.over = .Engines; s.a.survey(s.a.data.teams[t].engine.clone(), false) }
+        .Again(e) => s.a.survey(e, true)
+        .Models(first) => { s.u.over = .Models(first); s.u.f[F_QUERY] = ""; s.a.survey(s.a.data.teams[t].engine.clone(), false); s.asks.push(.Field) }
+        .Model(first, m) => {
+            if first { s.a.data.teams[t].agents[0].model = m.clone() } else { s.a.data.teams[t].model = m.clone() }
+            // An effort the new model does not take is let go.
+            let r = s.a.roster(s.a.data.teams[t].engine) ?? Roster {}
+            let had = s.chosen(t, first).1
+            if had != "" && !r.levels(m).contains(had) { s.level(t, first, "") }
+        }
+        .Level(first, e) => s.level(t, first, e)
         .Retro => s.a.data.teams[t].retro = !s.a.data.teams[t].retro
         .Sure => s.u.over = .Sure
         .Delete => {
@@ -500,7 +531,7 @@ fn State.submit(mut s: State, t: u64) {
             if kind == "acp" && g[2] == "" { s.tell("Say which program to run."); return }
             for k in kinds() { if k.id == g[0].lower() { s.tell("${g[0]} is the name of a coding agent. Take another."); return } }
             for p in s.a.data.profiles { if p.id != id && p.name.lower() == g[0].lower() { s.tell("There is already a profile called ${p.name}."); return } }
-            if g[7] != "" && !["low", "medium", "high", "max"].to_vec().contains(g[7].lower()) { s.tell("Effort is low, medium, high, max or empty."); return }
+            if g[7] != "" && g[7].contains(" ") { s.tell("Effort is one word the coding agent knows, such as low, high or max, or empty."); return }
             let x = Profile { id, name: g[0].clone(), kind, program: g[2].clone(), args: g[3].clone(), home: g[4].clone(), model: g[6].clone(), effort: g[7].lower() }
             let known = false
             let was = ""

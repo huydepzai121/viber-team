@@ -34,6 +34,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         match s.u.over {
             .Nothing => {}
             .NewTeam => over(mut v, l, 680.0, 0.12, { mut v => new_team(mut v, l, s) })
+            .Engines => over(mut v, l, 480.0, 0.1, { mut v => engines(mut v, l, s) })
+            .Models(first) => over(mut v, l, 690.0, 0.1, { mut v => models(mut v, l, s, first) })
             .Palette => over(mut v, l, 540.0, 0.12, { mut v => palette(mut v, l, s) })
             .Asking(f) => over(mut v, l, 440.0, 0.18, { mut v => form(mut v, l, s, f) })
             .Sure => over(mut v, l, 420.0, 0.25, { mut v => sure(mut v, l, s) })
@@ -480,26 +482,22 @@ pub fn thousands(n: i64) -> str { if n < 1000 { "$n" } else if n < 1_000_000 { "
 
 fn settings(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
     v.scroll("set", ui.Box { h: .Fill, gap: 13.0, pad: ui.Insets.all(14.0) }) { mut v =>
-        for (name, at) in [("Team Name", F_TITLE), ("Project Folder", F_WORK), ("Model for agents: opus, sonnet, haiku or a model's full name", F_MODEL)] {
+        for (name, at) in [("Team Name", F_TITLE), ("Project Folder", F_WORK)] {
             v.col(name, ui.Box { gap: 4.0 }) { mut v => put(mut v, "t", name, 11.5, R, l.muted); input(mut v, l, s.u, "f", name, at) }
         }
+        let team = s.a.data.teams[t].clone()
+        let known = s.a.roster(team.engine)
         v.col("engine", ui.Box { gap: 4.0 }) { mut v =>
             put(mut v, "t", "Coding agent", 11.5, R, l.muted)
-            for (id, name) in s.a.makers() {
-                let on = s.a.data.teams[t].engine.lower() == id.lower()
-                v.row("e $id", ui.Box { align: .Center, gap: 8.0, style: v.style(ui.Style { radius: 7.0, bg: .Some(if on { l.accent_soft } else { l.subtle }), hover_bg: .Some(if on { l.accent_soft } else { l.hover }), pad: ui.Insets.xy(10.0, 6.0) }) }) { mut v =>
-                    put(mut v, "n", name, 12.0, M, if on { l.accent_ink } else { l.ink })
-                    v.space()
-                    if on { put(mut v, "o", "in use", 11.0, R, l.accent_ink) }
-                }
-                v.on_click(.Engine(id.clone()))
-                v.describe_label(name)
-            }
-            button(mut v, l, "more", "Profiles and other coding agents", .Ghost, .Go(.Makers))
+            choice(mut v, l, "c", "", s.a.maker_name(team.engine), "", .Engines)
+            if known is .Some(r) { standing(mut v, l, r, 2) }
         }
-        v.col("effort", ui.Box { gap: 4.0 }) { mut v =>
-            put(mut v, "t", "Effort", 11.5, R, l.muted)
-            segments(mut v, l, "s") { mut v => for (id, name) in [("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("max", "Max")] { tab(mut v, l, "e$id", name, s.a.data.teams[t].effort == id, .Effort(id.clone())) } }
+        v.col("model", ui.Box { gap: 4.0 }) { mut v =>
+            put(mut v, "t", if team.single { "Model and effort" } else { "Models and efforts" }, 11.5, R, l.muted)
+            for (first, who) in if team.single { [(true, "")].to_vec() } else { [(true, "Orchestrator"), (false, "Agents")].to_vec() } {
+                let (m, e) = s.chosen(t, first)
+                choice(mut v, l, "m$first", who, match known { .Some(r) => r.name_of(m), .None => if m == "" { "Default" } else { m.clone() } }, if e == "" { "" } else { level_name(e) }, .Models(first))
+            }
         }
         v.col("play", ui.Box { gap: 4.0 }) { mut v =>
             put(mut v, "t", "Playbook: how the team works, kept by its orchestrator", 11.5, R, l.muted)
@@ -515,6 +513,108 @@ fn settings(mut v: ui.View<Msg>, l: Look, s: State, t: u64) {
         setting(mut v, l, "del", "Delete this team", "Its project folder stays.", "Delete", .Sure)
         para(mut v, "skills", "${s.a.skills.len()} skills found.", 11.0, R, l.muted)
     }
+}
+
+/// What is chosen, in a box that opens the choices.
+fn choice(mut v: ui.View<Msg>, l: Look, key: str, who: str, now: str, more: str, move msg: Msg) {
+    v.row(key, ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0, style: v.style(ui.Style { radius: 8.0, bg: .Some(l.subtle), hover_border: .Some(l.accent), border_w: 1.0, border: .Some(l.strong), pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
+        if who != "" { put(mut v, "w", who, 12.0, R, l.muted) }
+        put(mut v, "n", short(now, 30), 12.5, M, l.ink)
+        v.space()
+        if more != "" { put(mut v, "m", more, 11.5, R, l.soft) }
+        put(mut v, "d", "▾", 11.0, R, l.muted)
+    }
+    v.on_click(msg.clone())
+    v.describe_label("$who $now")
+}
+
+/// Whether a coding agent answered, in a line under its name.
+fn standing(mut v: ui.View<Msg>, l: Look, r: Roster, lines: u64) {
+    match r.state {
+        .Now => put(mut v, "s", "Asking it for its models…", 11.0, R, l.muted)
+        .Ready => put(mut v, "s", "Ready, with ${r.models.len()} ${if r.models.len() == 1 { "model" } else { "models" }}", 11.0, R, l.ok)
+        .Failed => para(mut v, "s", lines_of(r.why, lines), 11.0, R, l.bad)
+    }
+}
+
+fn engines(mut v: ui.View<Msg>, l: Look, s: State) {
+    let Option.Some(t) = s.t() else { return }
+    box_head(mut v, l, "Coding agent of this team")
+    let list = s.a.makers()
+    v.scroll("hits", ui.Box { h: .Fixed(std.num.min<f32>(400.0, list.len().to_f32() * 47.0 + 16.0)), gap: 1.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        for (id, name) in list {
+            let on = s.a.data.teams[t].engine.lower() == id.lower()
+            v.row("e $id", ui.Box { align: .Center, gap: 8.0, style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { l.accent_soft } else { l.surface }), hover_bg: .Some(if on { l.accent_soft } else { l.hover }), pad: ui.Insets.xy(10.0, 7.0) }) }) { mut v =>
+                v.col("n", ui.Box { gap: 1.0 }) { mut v =>
+                    put(mut v, "n", name, 12.5, M, if on { l.accent_ink } else { l.ink })
+                    let p = s.a.profile(id)
+                    if s.a.roster(id) is .Some(r) { standing(mut v, l, r, 1) } else if p.id != 0 { put(mut v, "s", "Profile of ${kind_of(p.kind).name}", 11.0, R, l.muted) } else if s.a.found.contains(id) { put(mut v, "s", "On this computer", 11.0, R, l.muted) } else { put(mut v, "s", "Not found on this computer", 11.0, R, l.muted) }
+                }
+                if on { put(mut v, "o", "in use", 11.0, R, l.accent_ink) }
+            }
+            v.on_click(.Engine(id.clone()))
+            v.describe_label(name)
+        }
+    }
+    v.row("bf", ui.Box { align: .Center, gap: 8.0, style: v.style(ui.Style { bg: .Some(l.subtle), pad: ui.Insets.xy(18.0, 9.0) }) }) { mut v =>
+        put(mut v, "t", "Agents of this team start over with the new one.", 11.5, R, l.soft)
+        v.space()
+        button(mut v, l, "more", "Profiles", .Plain, .Go(.Makers))
+    }
+}
+
+/// How many models are listed at once; the search finds the others.
+priv const SHOWN: u64 = 60
+
+fn models(mut v: ui.View<Msg>, l: Look, s: State, first: bool) {
+    let Option.Some(t) = s.t() else { return }
+    let team = s.a.data.teams[t].clone()
+    let r = s.a.roster(team.engine) ?? Roster {}
+    let (now, effort) = s.chosen(t, first)
+    box_head(mut v, l, if !first { "Model for the agents" } else if team.single { "Model" } else { "Model for the orchestrator" })
+    v.col("q", ui.Box { pad: ui.Insets.xy(12.0, 10.0) }) { mut v => input(mut v, l, s.u, "field", "Search the models of ${s.a.maker_name(team.engine)}, or type a name", F_QUERY) }
+    let typed = s.u.f[F_QUERY].trim().clone()
+    let fits = r.matching(typed)
+    v.scroll("hits", ui.Box { h: .Fixed(320.0), gap: 1.0, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
+        if r.state != .Ready {
+            v.row("state", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+                v.col("w", ui.Box {}) { mut v => standing(mut v, l, r, 6) }
+                if r.state == .Failed { button(mut v, l, "again", "Ask again", .Plain, .Again(team.engine.clone())) }
+            }
+        }
+        if typed == "" { model_row(mut v, l, "usual", "Default", if r.usual == "" { "What the coding agent uses by itself" } else { r.usual.clone() }, "", now == "", .Model(first, "")) }
+        for k in 0..std.num.min(fits.len(), SHOWN) {
+            let m = fits[k].clone()
+            model_row(mut v, l, "m ${m.value}", m.name, m.about, if m.value.lower() == m.name.lower() { "" } else { m.value.clone() }, m.value.lower() == now.lower(), .Model(first, m.value.clone()))
+        }
+        if fits.len() > SHOWN { put(mut v, "rest", "${fits.len() - SHOWN} more. Type to narrow them down.", 11.5, R, l.muted) }
+        let exact = false
+        for m in r.models { if m.value.lower() == typed.lower() { exact = true } }
+        if typed != "" && !exact { model_row(mut v, l, "typed", "Use “${short(typed, 40)}”", "A model the list does not have", "", now == typed, .Model(first, typed.clone())) }
+        // One that was typed before stays in sight.
+        if typed == "" && now != "" && r.name_of(now) == now { model_row(mut v, l, "kept", now, "Typed by hand", "", true, .Model(first, now.clone())) }
+    }
+    let levels = r.levels(now)
+    v.row("bf", ui.Box { align: .Center, gap: 10.0, style: v.style(ui.Style { bg: .Some(l.subtle), pad: ui.Insets.xy(18.0, 10.0) }) }) { mut v =>
+        put(mut v, "t", "Effort", 12.0, R, l.soft)
+        if levels.is_empty() { put(mut v, "none", "This model has no levels to choose from.", 11.5, R, l.muted) } else {
+            segments(mut v, l, "s") { mut v => tab(mut v, l, "e", "Default", effort == "", .Level(first, "")); for e in levels { tab(mut v, l, "e$e", level_name(e), effort == e, .Level(first, e.clone())) } }
+        }
+        v.space()
+        button(mut v, l, "ok", "Done", .Primary, .Close)
+    }
+}
+
+fn model_row(mut v: ui.View<Msg>, l: Look, key: str, name: str, about: str, id: str, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { align: .Center, gap: 8.0, style: v.style(ui.Style { radius: 8.0, bg: .Some(if on { l.accent_soft } else { l.surface }), hover_bg: .Some(if on { l.accent_soft } else { l.hover }), pad: ui.Insets.xy(10.0, 7.0) }) }) { mut v =>
+        v.col("n", ui.Box { gap: 1.0 }) { mut v =>
+            put(mut v, "n", short(name, 60), 12.5, M, if on { l.accent_ink } else { l.ink })
+            if about != "" { put(mut v, "a", short(about.replace("\n", " "), 84), 11.0, R, l.muted) }
+        }
+        if on { put(mut v, "o", "in use", 11.0, R, l.accent_ink) } else if id != "" { put(mut v, "i", short(id, 26), 10.5, C, l.muted) }
+    }
+    v.on_click(msg.clone())
+    v.describe_label(name)
 }
 
 fn setting(mut v: ui.View<Msg>, l: Look, key: str, name: str, about: str, now: str, move msg: Msg) {

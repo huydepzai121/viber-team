@@ -194,6 +194,20 @@ fn Talk.opened(mut c: Talk, x: std.json.Value) {
             c.left += 1
         }
     }
+    // The form agents had before there were options.
+    if c.model != "" && at_path(x, ["result", "configOptions"]) is .None && at_path(x, ["result", "models", "availableModels"]) is .Some(list) {
+        let value = ""
+        for k in 0..list.len() {
+            let .Some(m) = list.at_view(k) else { continue }
+            let id = word(m, "modelId")
+            if id.lower() == c.model.lower() { value = id; break }
+            if value == "" && word(m, "name").lower().contains(c.model.lower()) { value = id }
+        }
+        if value != "" && value != (match at_path(x, ["result", "models"]) { .Some(m) => word(m, "currentModelId"), .None => "" }) {
+            let _ = c.send("session/set_model", "{\"sessionId\":$me,\"modelId\":${quoted(value)}}")
+            c.left += 1
+        }
+    }
     if c.left == 0 { c.ask() }
 }
 
