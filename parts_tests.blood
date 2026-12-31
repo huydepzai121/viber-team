@@ -154,9 +154,9 @@ test "a frame of the browser's is read once it is whole" {
     assert frame_of(b) is .Some(x) && x.0 == 2 && x.1 == 5
 }
 
-test "the app's mark has clear corners, a dark tile and light where the strokes meet" {
+test "the app's mark has clear corners, a dark tile and the violet band on top" {
     let b = logo(100)
     assert b.len() == 40000 && b.byte(3) == 0
-    let (edge, middle) = ((50u64 * 100 + 5) * 4, (62u64 * 100 + 50) * 4)
-    assert b.byte(edge) == 31 && b.byte(edge + 3) == 255 && b.byte(middle) == 255 && b.byte(middle + 1) == 241
+    let (edge, foot) = ((50u64 * 100 + 5) * 4, (68u64 * 100 + 50) * 4)
+    assert b.byte(edge + 3) == 255 && b.byte(edge) < 80 && b.byte(foot + 2) > 240 && b.byte(foot) < 140
 }

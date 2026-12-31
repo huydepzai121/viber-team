@@ -286,7 +286,16 @@ fn from_line(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
 /// How much of a pixel lies inside an edge that is `far` pixels away from its middle.
 fn part(far: f32) -> f32 { std.num.max<f32>(0.0, std.num.min<f32>(1.0, 0.5 - far)) }
 
-/// The app's mark, `n` pixels wide and high, as `docs/logo.svg` has it: two strokes that meet in a V.
+/// The colour `t` of the way through three, the second of them half way.
+fn blend(t: f32, a: (f32, f32, f32), b: (f32, f32, f32), c: (f32, f32, f32)) -> (f32, f32, f32) {
+    let t = std.num.max<f32>(0.0, std.num.min<f32>(1.0, t)) * 2.0
+    if t < 1.0 { laid(a, b, t) } else { laid(b, c, t - 1.0) }
+}
+
+/// `b` laid over `a` with that much cover.
+fn laid(a: (f32, f32, f32), b: (f32, f32, f32), cover: f32) -> (f32, f32, f32) { (a.0 + (b.0 - a.0) * cover, a.1 + (b.1 - a.1) * cover, a.2 + (b.2 - a.2) * cover) }
+
+/// The app's mark, `n` pixels wide and high, as `docs/logo.svg` has it: a violet band over an orange one, in a V.
 pub fn logo(n: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     let scale = n.to_f32() / 100.0
@@ -295,14 +304,17 @@ pub fn logo(n: u64) -> std.bytes.Bytes {
             let (x, y) = ((i.to_f32() + 0.5) / scale, (j.to_f32() + 0.5) / scale)
             let (dx, dy) = (std.num.max<f32>(std.f32.abs(x - 50.0) - 27.0, 0.0), std.num.max<f32>(std.f32.abs(y - 50.0) - 27.0, 0.0))
             let tile = part((std.f32.sqrt(dx * dx + dy * dy) - 23.0) * scale)
-            let left = part((from_line(x, y, 28.5, 29.0, 53.5, 69.5) - 11.0) * scale)
-            let right = part((from_line(x, y, 71.5, 29.0, 46.5, 69.5) - 11.0) * scale)
-            let both = left * right
-            for c in [(31.0f32, 139.0f32, 255.0f32, 255.0f32), (24.0, 124.0, 138.0, 241.0), (69.0, 255.0, 92.0, 234.0)] {
-                let v = c.0 * (1.0 - left) * (1.0 - right) + c.1 * (left - both) + c.2 * (right - both) + c.3 * both
-                out.push_byte((v + 0.5).to_u8())
-            }
-            out.push_byte((tile * 255.0 + 0.5).to_u8())
+            let left = part((from_line(x, y, 27.5, 29.0, 50.0, 70.5) - 11.0) * scale)
+            let right = part((from_line(x, y, 72.5, 29.0, 50.0, 70.5) - 11.0) * scale)
+            let c = blend((x + y) / 200.0, (59.0, 42.0, 148.0), (40.5, 28.0, 105.5), (22.0, 14.0, 63.0))
+            let glow = std.num.max<f32>(0.0, 1.0 - std.f32.sqrt((x - 50.0) * (x - 50.0) + (y - 18.0) * (y - 18.0)) / 70.0)
+            c = laid(c, (122.0, 92.0, 255.0), 0.55 * glow)
+            // The upper band throws a soft shadow on the lower one only.
+            let near = std.num.max<f32>(0.0, std.num.min<f32>(1.0, (17.0 - from_line(x, y, 30.5, 29.5, 54.0, 71.5)) / 12.0))
+            let band = blend(((73.0 - x) * 25.0 + (y - 24.0) * 50.0) / 3125.0, (255.0, 192.0, 138.0), (255.0, 138.0, 92.0), (242.0, 85.0, 122.0))
+            c = laid(c, laid(band, (59.0, 10.0, 58.0), 0.55 * near * near * (3.0 - 2.0 * near)), right)
+            c = laid(c, blend(((x - 27.0) * 25.0 + (y - 24.0) * 50.0) / 3125.0, (185.0, 174.0, 255.0), (139.0, 124.0, 255.0), (106.0, 85.0, 245.0)), left)
+            for v in [c.0, c.1, c.2, tile * 255.0] { out.push_byte((v + 0.5).to_u8()) }
         }
     }
     out
