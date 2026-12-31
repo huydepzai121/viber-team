@@ -274,3 +274,36 @@ priv fn area_event(which: Pad, move e: ui.InputEvent) -> ui.Reply<Msg> {
         _ => .Pass
     }
 }
+
+/// How far a point is from the line between two others.
+fn from_line(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let t = std.num.max<f32>(0.0, std.num.min<f32>(1.0, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)))
+    let (ex, ey) = (x - x0 - t * dx, y - y0 - t * dy)
+    std.f32.sqrt(ex * ex + ey * ey)
+}
+
+/// How much of a pixel lies inside an edge that is `far` pixels away from its middle.
+fn part(far: f32) -> f32 { std.num.max<f32>(0.0, std.num.min<f32>(1.0, 0.5 - far)) }
+
+/// The app's mark, `n` pixels wide and high, as `docs/logo.svg` has it: two strokes that meet in a V.
+pub fn logo(n: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let scale = n.to_f32() / 100.0
+    for j in 0..n {
+        for i in 0..n {
+            let (x, y) = ((i.to_f32() + 0.5) / scale, (j.to_f32() + 0.5) / scale)
+            let (dx, dy) = (std.num.max<f32>(std.f32.abs(x - 50.0) - 27.0, 0.0), std.num.max<f32>(std.f32.abs(y - 50.0) - 27.0, 0.0))
+            let tile = part((std.f32.sqrt(dx * dx + dy * dy) - 23.0) * scale)
+            let left = part((from_line(x, y, 28.5, 29.0, 53.5, 69.5) - 11.0) * scale)
+            let right = part((from_line(x, y, 71.5, 29.0, 46.5, 69.5) - 11.0) * scale)
+            let both = left * right
+            for c in [(31.0f32, 139.0f32, 255.0f32, 255.0f32), (24.0, 124.0, 138.0, 241.0), (69.0, 255.0, 92.0, 234.0)] {
+                let v = c.0 * (1.0 - left) * (1.0 - right) + c.1 * (left - both) + c.2 * (right - both) + c.3 * both
+                out.push_byte((v + 0.5).to_u8())
+            }
+            out.push_byte((tile * 255.0 + 0.5).to_u8())
+        }
+    }
+    out
+}

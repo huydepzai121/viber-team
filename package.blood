@@ -2,7 +2,7 @@ Package {
     name: "viber"
     version: "0.1.0"
     entry: "viber.main"
-    windows: Windows { product: "viber-team", description: "viber-team" }
+    windows: Windows { icon: "win/viber-team.ico", product: "viber-team", description: "viber-team" }
     // A window of its own and no console beside it.
     ffi: Ffi {
         symbols: ["viber_win_*"]

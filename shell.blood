@@ -56,7 +56,7 @@ fn welcome(mut v: ui.View<Msg>, l: Look) {
 fn top_bar(mut v: ui.View<Msg>, l: Look, s: State) {
     let bar = ui.Style { bg: .Some(l.surface), pad: ui.Insets.xy(14.0, 0.0) }
     v.row("top", ui.Box { h: .Fixed(47.0), align: .Center, gap: 9.0, style: v.style(bar) }) { mut v =>
-        v.row("mark", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, bg: .Some(l.accent), gradient: .Some(ui.Gradient { from: ui.Color.srgb(109, 93, 252, 1.0), to: ui.Color.srgb(168, 85, 247, 1.0), vertical: true }) }) }) { mut v => put(mut v, "v", "V", 13.0, B, ui.Color.srgb(255, 255, 255, 1.0)) }
+        if s.u.logo.w > 0.0 { v.image("mark", ui.Size { w: 26.0, h: 26.0 }, s.u.logo.id) }
         put(mut v, "name", "viber-team", 14.0, B, l.ink)
         v.space()
         v.row("find", ui.Box { w: .Fixed(320.0), h: .Fixed(30.0), align: .Center, style: v.style(ui.Style { bg: .Some(l.subtle), hover_border: .Some(l.strong), border_w: 1.0, border: .Some(l.border), radius: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>

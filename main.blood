@@ -344,6 +344,12 @@ fn State.fill(mut s: State, dir: str, team: i64, agent: str, account: i64, what:
 
 /// Makes the next picture ready that the screen needs, and says whether anything changed.
 fn State.refresh(mut s: State, mut r: ui.app.Runner<ui.app.Main, Msg>, mut host: Host, dir: str) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.u.logo.w == 0.0 {
+        let .Some(w) = r.take_slot(0) else { return false }
+        s.u.logo = Picture { id: w.sh.upload_image(logo(52), 52, 52), w: 52.0, h: 52.0 }
+        r.restore_slot(0, move w)
+        return true
+    }
     let .Some(t) = s.t() else { return false }
     let need: Vec<str> = []
     if s.u.screen == .Artifacts {

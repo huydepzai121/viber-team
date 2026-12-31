@@ -1,0 +1,2 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="23" fill="#1F1845"/><mask id="k" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><path d="M71.5 29 L46.5 69.5" stroke="#fff" stroke-width="22" stroke-linecap="round"/></mask>
+<g stroke-width="22" stroke-linecap="round" fill="none"><path d="M71.5 29 L46.5 69.5" stroke="#FF8A5C"/><path d="M28.5 29 L53.5 69.5" stroke="#8B7CFF"/><path d="M28.5 29 L53.5 69.5" stroke="#FFF1EA" mask="url(#k)"/></g></svg>

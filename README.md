@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="96" alt="">
+
 # viber-team
 
 A desktop app where a team of AI agents does your work. You describe a task; an orchestrator creates the agents it needs, picks their skills, gives out the work, has it checked and reports back. The agents run on the coding agent you already have: [Claude Code](https://claude.com/claude-code), [Codex](https://github.com/openai/codex), or one of 17 others that speak the [Agent Client Protocol](https://agentclientprotocol.com), such as omp, Antigravity and Gemini CLI.

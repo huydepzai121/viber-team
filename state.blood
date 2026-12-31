@@ -123,6 +123,8 @@ pub struct Ui {
     pub quotes: Vec<Quote> = []
     /// Pictures by their files, and the files of the pages of what was drawn into pictures.
     pub pictures: Map<str, Picture> = Map.new()
+    /// The app's own mark.
+    pub logo: Picture = Picture { id: ui.ImageId.none(), w: 0.0, h: 0.0 }
     pub sheets: Map<str, Vec<str>> = Map.new()
     /// Whether there is an icon beside the clock, and whether the window is closed behind it.
     pub icon: bool = false

@@ -4,7 +4,6 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <wincrypt.h>
-#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -34,40 +33,6 @@ static uint64_t protect(int seal, const uint8_t *in, uint64_t len, uint8_t *out,
 
 uint64_t viber_win_seal(const uint8_t *in, uint64_t len, uint8_t *out, uint64_t cap) { return protect(1, in, len, out, cap); }
 uint64_t viber_win_open(const uint8_t *in, uint64_t len, uint8_t *out, uint64_t cap) { return protect(0, in, len, out, cap); }
-
-/// The app's mark: a V on a violet square with round corners.
-static HICON draw_icon(int n) {
-    BITMAPV5HEADER h = {.bV5Size = sizeof h, .bV5Width = n, .bV5Height = -n, .bV5Planes = 1, .bV5BitCount = 32, .bV5Compression = BI_BITFIELDS,
-                        .bV5RedMask = 0xff0000, .bV5GreenMask = 0xff00, .bV5BlueMask = 0xff, .bV5AlphaMask = 0xff000000u};
-    uint32_t *px = NULL;
-    HDC dc = GetDC(NULL);
-    HBITMAP colour = CreateDIBSection(dc, (BITMAPINFO *)&h, DIB_RGB_COLORS, (void **)&px, NULL, 0);
-    ReleaseDC(NULL, dc);
-    if (!colour) return NULL;
-    for (int y = 0; y < n; y++) {
-        for (int x = 0; x < n; x++) {
-            float u = (x + 0.5f) / n, v = (y + 0.5f) / n, r = 0.24f;
-            float dx = fabsf(u - 0.5f) - (0.5f - r), dy = fabsf(v - 0.5f) - (0.5f - r);
-            float out = sqrtf((dx > 0 ? dx * dx : 0) + (dy > 0 ? dy * dy : 0)) - r;
-            float cover = 0.5f - out * n;
-            cover = cover < 0 ? 0 : cover > 1 ? 1 : cover;
-            // The V, as the distance to a line from its top corner to its foot, mirrored.
-            float a = fabsf(u - 0.5f), t = (v - 0.28f) / 0.46f;
-            float off = fabsf(a - 0.22f * (1 - t)) * 0.9f;
-            float ink = t < 0 || t > 1.02f ? 0 : 0.5f + (0.075f - off) * n;
-            ink = ink < 0 ? 0 : ink > 1 ? 1 : ink;
-            float red = 109 + 59 * v, green = 93 - 8 * v, blue = 250;
-            red += (255 - red) * ink; green += (255 - green) * ink; blue += (255 - blue) * ink;
-            px[y * n + x] = (uint32_t)(cover * 255) << 24 | (uint32_t)(red * cover) << 16 | (uint32_t)(green * cover) << 8 | (uint32_t)(blue * cover);
-        }
-    }
-    HBITMAP mask = CreateBitmap(n, n, 1, 1, NULL);
-    ICONINFO info = {TRUE, 0, 0, mask, colour};
-    HICON icon = CreateIconIndirect(&info);
-    DeleteObject(mask);
-    DeleteObject(colour);
-    return icon;
-}
 
 static void fill(NOTIFYICONDATAW *d) {
     memset(d, 0, sizeof *d);
@@ -134,7 +99,7 @@ static DWORD WINAPI run(void *ready) {
     RegisterClassW(&c);
     g_taskbar = RegisterWindowMessageW(L"TaskbarCreated");
     g_hwnd = CreateWindowExW(0, c.lpszClassName, L"", 0, 0, 0, 0, 0, NULL, NULL, c.hInstance, NULL);
-    g_icon = draw_icon(32);
+    g_icon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     BOOL ok = g_hwnd && add_icon();
     if (!ok && g_hwnd) { DestroyWindow(g_hwnd); g_hwnd = NULL; }
     SetEvent((HANDLE)ready);
