@@ -59,6 +59,6 @@ Keep the `skills` folder beside the program, or start it from this folder. `VIBE
 
 System notifications and a tray icon on Windows, pictures as artifacts, comments on a selected passage, and coding agents other than Claude Code and Codex.
 
-## Skills by others
+## Licence
 
-Everything in `skills/` comes from other authors under the MIT licence. See [their licences](skills/THIRD-PARTY-LICENSES.md).
+viber-team is under the [MIT licence](LICENSE). Everything in `skills/` comes from other authors, also under MIT, and keeps [their own licences](skills/THIRD-PARTY-LICENSES.md).
